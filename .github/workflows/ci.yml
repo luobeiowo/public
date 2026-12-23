@@ -43,14 +43,14 @@ jobs:
       - name: Gate 1 - OSS preflight security and path scan
         run: npm run preflight
 
-      - name: Gate 2 - Node.js unit, E2E, cross-platform, and stress tests
-        run: npm test
-
-      - name: Gate 3a - Install frontend dependencies
+      - name: Gate 2a - Install frontend dependencies
         run: npm --prefix web-next ci
 
-      - name: Gate 3b - Frontend lint
+      - name: Gate 2b - Frontend lint
         run: npm run lint:web
 
-      - name: Gate 3c - Frontend production build
+      - name: Gate 2c - Frontend production build
         run: npm run build:web
+
+      - name: Gate 3 - Node.js unit, E2E, cross-platform, and stress tests
+        run: npm test
