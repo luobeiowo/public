@@ -64,7 +64,7 @@ function collectDescendantsBfs(rootPid, pairs) {
 /**
  * Snapshot descendant PIDs of rootPid via Win32_Process BFS (Windows) or ps BFS (POSIX).
  */
-export async function listDescendantPids(rootPid, { timeoutMs = 3000, execRunner = defaultExecRunner, platform = process.platform } = {}) {
+export async function listDescendantPids(rootPid, { timeoutMs = 10000, execRunner = defaultExecRunner, platform = process.platform } = {}) {
   const num = Number(rootPid);
   if (!Number.isInteger(num) || num <= 0) return [];
 
@@ -112,7 +112,7 @@ export async function killProcessTree(pid, options = {}) {
     listDescendantsFn = listDescendantPids,
     killFn = (targetPid, signal) => process.kill(targetPid, signal),
     platform = process.platform,
-    timeoutMs = 5000,
+    timeoutMs = 10000,
     graceMs = 150,
     verifyDelayMs = 120,
     verifyRetries = 5,
@@ -156,7 +156,7 @@ export async function killProcessTree(pid, options = {}) {
     };
   }
 
-  const descendantPids = await listDescendantsFn(num, { timeoutMs: Math.min(timeoutMs, 3000), execRunner, platform });
+  const descendantPids = await listDescendantsFn(num, { timeoutMs: Math.min(timeoutMs, 10000), execRunner, platform });
   const trackedPids = Array.from(new Set([num, ...descendantPids]));
 
   let command = '';
