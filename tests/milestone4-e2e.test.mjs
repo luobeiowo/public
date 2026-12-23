@@ -169,6 +169,7 @@ test('Full E2E via web-bridge.mjs: autonomous relay, SSE/meta preservation, auth
       `<room_meta>{"decision":"PASS","reason":"已阅无异议"}</room_meta>`,
     ]),
   });
+  codex.healthCheck = async () => ({ ok: true, agentId: 'codex', mode: codex.mode, mocked: true });
 
   let dafeiyuTurn = 0;
   const dafeiyu = createDeepSeekAdapter({
@@ -455,6 +456,7 @@ test('Task board integration: /api/task/create includes description, syncs chatH
       return child;
     },
   });
+  codex.healthCheck = async () => ({ ok: true, agentId: 'codex', mode: codex.mode, mocked: true });
 
   const dafeiyu = createDeepSeekAdapter({
     agentId: 'dafeiyu',
@@ -563,6 +565,7 @@ test('UI Grant Center & L2 Pull Handoff: /api/grant issues L2 with autoWake, wat
     sandboxDir: path.join(root, 'sandbox'),
     spawnFn: createMockCodexSpawn(['<room_meta>{"decision":"PASS","reason":"ok"}</room_meta>']),
   });
+  codex.healthCheck = async () => ({ ok: true, agentId: 'codex', mode: codex.mode, mocked: true });
   const srv = createWarroomServer({
     port: 0,
     host: '127.0.0.1',
