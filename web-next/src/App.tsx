@@ -1,0 +1,306 @@
+import { useState } from 'react'
+import {
+  MessageSquare,
+  ShieldCheck,
+  KanbanSquare,
+  ClipboardList,
+  Settings,
+  OctagonX,
+  RotateCw,
+} from 'lucide-react'
+import { apiPost } from './lib/api'
+import { useWarroomStream } from './hooks/useWarroomStream'
+import { SettingsPanel } from './components/SettingsPanel'
+import { AuthCenterPanel } from './components/AuthCenterPanel'
+import { ChatWorkspace } from './components/ChatWorkspace'
+import { TaskBoardPanel } from './components/TaskBoardPanel'
+import { BlackboardPanel } from './components/BlackboardPanel'
+import { AvatarBadge } from './components/AvatarBadge'
+import { EditProfileModal } from './components/EditProfileModal'
+
+export default function App() {
+  const { state, connected, errorMsg, setErrorMsg, refreshState } = useWarroomStream()
+  const [activeTab, setActiveTab] = useState<'chat' | 'auth' | 'tasks' | 'board' | 'settings'>('chat')
+  const [editingBossOpen, setEditingBossOpen] = useState(false)
+  const [restarting, setRestarting] = useState(false)
+
+  const roster = state?.kernel?.adapterRoster ?? []
+  const bossAgent = state?.agents?.find((a) => a.id === 'boss')
+  const bossProfile = state?.settings?.agentProfiles?.boss
+  const bossName = bossProfile?.displayName || bossAgent?.display_name || '老大'
+  const bossEmoji = bossProfile?.emoji || bossAgent?.emoji || '👑'
+  const bossAvatarUrl = bossProfile?.avatarUrl || bossAgent?.avatar_url || ''
+  const bossRole = bossProfile?.role || bossAgent?.role || '最高指挥官'
+  const bossPersona = bossProfile?.persona || ''
+  const emergencyStopped = Boolean(state?.kernel?.circuitBreaker?.emergencyStopped)
+  const pendingApprovalCount = (state?.kernel?.approvals ?? []).filter(
+    (a) => !a.status || a.status === 'pending'
+  ).length
+
+  async function handleEmergencyStop() {
+    if (!window.confirm('确认触发全局急停 (/stop)？将立刻中止正在进行的回复并收回全员权限！')) return
+    try {
+      await apiPost('/api/stop', {})
+      await refreshState()
+    } catch (err) {
+      setErrorMsg(`急停请求失败：${String(err)}`)
+    }
+  }
+
+  async function handleRestartServer() {
+    if (restarting) return
+    if (!window.confirm('确认重启 18960 后端服务并刷新页面？（约 2~3 秒后自动重连，不会弹出黑框）')) return
+    setRestarting(true)
+    setErrorMsg(null)
+    try {
+      await apiPost('/api/restart', {})
+      await new Promise((r) => window.setTimeout(r, 900))
+      for (let i = 0; i < 24; i++) {
+        try {
+          const res = await fetch('/api/state', { cache: 'no-store' })
+          if (res.ok) {
+            window.location.reload()
+            return
+          }
+        } catch {
+          // 等待新进程完成端口监听
+        }
+        await new Promise((r) => window.setTimeout(r, 500))
+      }
+      setErrorMsg('后端服务重启耗时较长，请稍后手动刷新页面。')
+      setRestarting(false)
+    } catch (err) {
+      setErrorMsg(`重启服务失败：${String(err)}`)
+      setRestarting(false)
+    }
+  }
+
+  return (
+    <div className="h-[100dvh] w-screen overflow-hidden flex flex-col md:flex-row bg-[#f6f6f5] text-stone-800 select-none">
+      {/* ================= 第 1 栏：桌面端极窄图标导航 ================= */}
+      <aside className="hidden md:flex w-14 bg-[#f0efec] border-r border-stone-200/80 flex-col items-center justify-between py-4 shrink-0">
+        <div className="flex flex-col items-center gap-3">
+          <button
+            type="button"
+            title={`${bossName} · 我的个人资料与头像（点击编辑）`}
+            onClick={() => setEditingBossOpen(true)}
+            onContextMenu={(e) => {
+              e.preventDefault()
+              setEditingBossOpen(true)
+            }}
+            className="rounded-full ring-2 ring-transparent hover:ring-orange-400 transition cursor-pointer"
+          >
+            <AvatarBadge
+              avatarUrl={bossAvatarUrl}
+              fallbackText={bossEmoji}
+              fallbackClass="bg-stone-700 text-white"
+              sizeClass="w-9 h-9 text-base shadow-xs"
+              alt={bossName}
+            />
+          </button>
+          <div className="w-6 h-px bg-stone-300/70" />
+
+          <button
+            title="聊天"
+            onClick={() => setActiveTab('chat')}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              activeTab === 'chat' ? 'bg-orange-500 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-200/70'
+            }`}
+          >
+            <MessageSquare className="w-5 h-5" />
+          </button>
+
+          <button
+            title="授权中心与安全熔断"
+            onClick={() => setActiveTab('auth')}
+            className={`relative w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              activeTab === 'auth' ? 'bg-orange-500 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-200/70'
+            }`}
+          >
+            <ShieldCheck className="w-5 h-5" />
+            {(pendingApprovalCount > 0 || emergencyStopped) && (
+              <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-rose-500" />
+            )}
+          </button>
+
+          <button
+            title="任务看板"
+            onClick={() => setActiveTab('tasks')}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              activeTab === 'tasks' ? 'bg-orange-500 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-200/70'
+            }`}
+          >
+            <KanbanSquare className="w-5 h-5" />
+          </button>
+
+          <button
+            title="公共白板"
+            onClick={() => setActiveTab('board')}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              activeTab === 'board' ? 'bg-orange-500 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-200/70'
+            }`}
+          >
+            <ClipboardList className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="flex flex-col items-center gap-3">
+          <button
+            type="button"
+            disabled={restarting}
+            title={restarting ? '正在重启后端服务，请稍候...' : '重启后端服务并刷新页面'}
+            onClick={() => void handleRestartServer()}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition disabled:opacity-60 ${
+              restarting
+                ? 'bg-amber-100 text-amber-700'
+                : 'text-stone-500 hover:bg-amber-100 hover:text-amber-700'
+            }`}
+          >
+            <RotateCw className={`w-4 h-4 ${restarting ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            title={emergencyStopped ? '已处于急停状态（点进授权中心复位）' : '全局急停 (/stop)'}
+            onClick={emergencyStopped ? () => setActiveTab('auth') : handleEmergencyStop}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              emergencyStopped ? 'bg-rose-500 text-white animate-pulse' : 'text-rose-500 hover:bg-rose-100'
+            }`}
+          >
+            <OctagonX className="w-5 h-5" />
+          </button>
+
+          <button
+            title="设置与成员人设"
+            onClick={() => setActiveTab('settings')}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
+              activeTab === 'settings' ? 'bg-orange-500 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-200/70'
+            }`}
+          >
+            <Settings className="w-5 h-5" />
+          </button>
+        </div>
+      </aside>
+
+      {restarting && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 text-xs font-medium shadow-md flex items-center gap-2">
+          <RotateCw className="w-3.5 h-3.5 animate-spin" />
+          <span>正在重启 18960 后端服务，约 2~3 秒后自动刷新重连...</span>
+        </div>
+      )}
+
+      {/* ================= 主内容区 ================= */}
+      <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
+        {/* 聊天页保活，切 Tab 不丢草稿 */}
+        <div className={activeTab === 'chat' ? 'flex flex-1 min-w-0 min-h-0' : 'hidden'}>
+          <ChatWorkspace
+            state={state}
+            connected={connected}
+            errorMsg={errorMsg}
+            onRefresh={refreshState}
+          />
+        </div>
+
+        {activeTab === 'auth' && (
+          <AuthCenterPanel
+            roster={roster}
+            agents={state?.agents ?? []}
+            grants={state?.kernel?.grants ?? []}
+            approvals={state?.kernel?.approvals ?? []}
+            workspaceRoot={state?.kernel?.workspaceRoot ?? ''}
+            workspaceDirs={state?.kernel?.workspaceDirs ?? []}
+            emergencyStopped={emergencyStopped}
+            emergencyReason={state?.kernel?.circuitBreaker?.emergencyReason ?? ''}
+            onEmergencyStop={handleEmergencyStop}
+            onRefresh={refreshState}
+          />
+        )}
+
+        {activeTab === 'tasks' && (
+          <TaskBoardPanel
+            tasks={state?.tasks ?? []}
+            agents={state?.agents ?? []}
+            onRefresh={refreshState}
+          />
+        )}
+
+        {activeTab === 'board' && (
+          <BlackboardPanel
+            blackboard={state?.kernel?.blackboard}
+            onRefresh={refreshState}
+          />
+        )}
+
+        {activeTab === 'settings' && (
+          <SettingsPanel
+            settings={state?.settings}
+            onRefresh={refreshState}
+          />
+        )}
+      </div>
+
+      {/* ================= 移动端底部微信风 Tab 栏 ================= */}
+      <nav className="md:hidden shrink-0 bg-white/95 border-t border-stone-200/80 grid grid-cols-5 px-1 pt-1 pb-[max(0.25rem,env(safe-area-inset-bottom))]">
+        {(
+          [
+            { id: 'chat', label: '聊天', icon: MessageSquare },
+            { id: 'auth', label: '授权', icon: ShieldCheck, dot: pendingApprovalCount > 0 || emergencyStopped },
+            { id: 'tasks', label: '任务', icon: KanbanSquare },
+            { id: 'board', label: '白板', icon: ClipboardList },
+            { id: 'settings', label: '设置', icon: Settings },
+          ] as const
+        ).map((tab) => {
+          const Icon = tab.icon
+          const active = activeTab === tab.id
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 rounded-xl text-[11px] cursor-pointer transition ${
+                active ? 'text-orange-600 font-semibold' : 'text-stone-500'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span>{tab.label}</span>
+              {'dot' in tab && tab.dot && (
+                <span className="absolute top-1.5 right-5 w-2 h-2 rounded-full bg-rose-500" />
+              )}
+            </button>
+          )
+        })}
+      </nav>
+
+      {editingBossOpen && (
+        <EditProfileModal
+          target={{
+            kind: 'boss',
+            targetId: 'boss',
+            name: bossName,
+            emoji: bossEmoji,
+            avatarUrl: bossAvatarUrl,
+            avatarClass: 'bg-stone-700 text-white',
+            role: bossRole,
+            persona: bossPersona,
+          }}
+          onClose={() => setEditingBossOpen(false)}
+          onSave={async (patch) => {
+            await apiPost('/api/settings', {
+              agentProfiles: {
+                boss: patch.reset
+                  ? { reset: true }
+                  : {
+                      displayName: patch.displayName,
+                      emoji: patch.emoji,
+                      avatarUrl: patch.avatarUrl,
+                      role: patch.role ?? '',
+                      persona: patch.persona ?? '',
+                    },
+              },
+            })
+            await refreshState()
+          }}
+        />
+      )}
+    </div>
+  )
+}

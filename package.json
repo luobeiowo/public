@@ -1,0 +1,20 @@
+{
+  "name": "human-ai-studio",
+  "version": "0.1.0",
+  "private": false,
+  "description": "Local-first multi-agent collaboration warroom with L0-L3 dynamic security sandbox and failover escape-hatch",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node server/web-bridge.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "preflight": "node scripts/oss-preflight.mjs",
+    "setup": "node scripts/setup-agents.mjs",
+    "build:web": "npm --prefix web-next run build",
+    "lint:web": "npm --prefix web-next run lint",
+    "dev:web": "npm --prefix web-next run dev"
+  }
+}

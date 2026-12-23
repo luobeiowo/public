@@ -1,0 +1,15 @@
+# DeepSeek Harness (大肥鱼) 挂载共享作战室 MCP 补丁示例
+# 用法：可在 DSH 独立 profile 中通过 `dsh <profile> --patch docs/dsh-warroom-patch.yml` 挂载，
+# 或直接让大肥鱼通过内置 plugin-manager 安装 @deepseek-ai/dsh-mcp-client 后注入以下服务器配置。
+- insert:
+    - id: mcp-agent-warroom
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        servers:
+          - name: agent-warroom
+            transport: stdio
+            command: D:\nodejs\node.exe
+            args:
+              - d:\Antigravity\多Agent共享作战室_261130\server\mcp-server.mjs
+              - --agent
+              - dafeiyu

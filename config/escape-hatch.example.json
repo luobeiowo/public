@@ -1,0 +1,10 @@
+{
+  "mode": "auto",
+  "pinnedProvider": "",
+  "fallbackOrder": [
+    "codex",
+    "deepseek",
+    "openai-compat"
+  ],
+  "cooldownMs": 60000
+}

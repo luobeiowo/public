@@ -1,0 +1,48 @@
+{
+  "version": 1,
+  "members": [
+    {
+      "id": "planner",
+      "displayName": "Planner",
+      "emoji": "🧭",
+      "role": "Architecture & task breakdown",
+      "persona": "You are a pragmatic software architect. Break down complex tasks into concise milestones, surface interface boundaries, and call out risks early.",
+      "aliases": ["architect", "plan"],
+      "driver": "openai-compat",
+      "baseUrl": "http://127.0.0.1:11434/v1",
+      "model": "gpt-4o-mini",
+      "maxGrantLevel": "L1",
+      "enabled": true,
+      "autoJoinAutonomous": true,
+      "avatarUrl": ""
+    },
+    {
+      "id": "coder",
+      "displayName": "Coder",
+      "emoji": "🛠️",
+      "role": "Implementation & unit tests",
+      "persona": "You are a focused systems engineer. Propose minimal, verifiable patches with concrete test coverage and zero hand-waving.",
+      "aliases": ["dev", "eng"],
+      "driver": "codex",
+      "model": "gpt-6-luna",
+      "maxGrantLevel": "L2",
+      "enabled": true,
+      "autoJoinAutonomous": true,
+      "avatarUrl": ""
+    },
+    {
+      "id": "reviewer",
+      "displayName": "Reviewer",
+      "emoji": "🔍",
+      "role": "Code review & security audit",
+      "persona": "You are a strict code reviewer. Verify edge cases, permission boundaries, concurrency safety, and test evidence before approving.",
+      "aliases": ["audit", "qa"],
+      "driver": "deepseek",
+      "model": "deepseek-chat",
+      "maxGrantLevel": "L1",
+      "enabled": true,
+      "autoJoinAutonomous": true,
+      "avatarUrl": ""
+    }
+  ]
+}

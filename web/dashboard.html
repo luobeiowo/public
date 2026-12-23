@@ -1,0 +1,2121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>人机工作室 · Human-AI Studio</title>
+  <style>
+    :root {
+      --bg: #f3f6fa;
+      --panel: #ffffff;
+      --panel-2: #f8fafc;
+      --border: #dce3ec;
+      --text: #1e293b;
+      --muted: #64748b;
+      --accent: #2563eb;
+      --green: #16a34a;
+      --yellow: #b45309;
+      --red: #dc2626;
+      --purple: #7c3aed;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 12px 18px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+    }
+    .sse-badge {
+      font-size: 11px;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 999px;
+      background: rgba(63, 185, 80, 0.14);
+      color: var(--green);
+      border: 1px solid rgba(63, 185, 80, 0.35);
+    }
+    .sse-badge.offline {
+      background: rgba(248, 81, 73, 0.14);
+      color: var(--red);
+      border-color: rgba(248, 81, 73, 0.35);
+    }
+    .roster {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .agent-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 12px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: #cbd5e1;
+    }
+    .dot.online { background: var(--green); box-shadow: 0 0 6px var(--green); }
+    .dot.recent { background: var(--yellow); }
+    main {
+      flex: 1;
+      display: grid;
+      grid-template-columns: 1.35fr 1fr;
+      gap: 12px;
+      padding: 12px;
+      min-height: 0;
+    }
+    .col {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-height: 0;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      overflow: hidden;
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
+    }
+    .card.minimized {
+      flex: 0 0 auto !important;
+    }
+    .card.minimized > :not(.card-header) {
+      display: none !important;
+    }
+    .card.minimized .card-header {
+      border-bottom: none;
+    }
+    .collapse-btn {
+      min-width: 28px;
+      padding: 3px 8px;
+      font-size: 12px;
+      line-height: 1.2;
+    }
+    .card-header {
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-weight: 600;
+      font-size: 14px;
+      background: var(--panel-2);
+    }
+    .messages-wrap {
+      flex: 1;
+      overflow-y: auto;
+      padding: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .msg {
+      padding: 10px 12px;
+      border-radius: 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      line-height: 1.5;
+      font-size: 13.5px;
+    }
+    .msg.inflight {
+      border-color: rgba(88, 166, 255, 0.55);
+      background: rgba(31, 111, 235, 0.08);
+    }
+    @keyframes pulseDot {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    .typing-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--accent);
+      margin-right: 6px;
+      animation: pulseDot 1s infinite;
+    }
+    .msg-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 6px;
+      font-size: 12px;
+      color: var(--muted);
+    }
+    .msg-sender {
+      font-weight: 600;
+      color: var(--text);
+    }
+    .topic-tag {
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: rgba(88, 166, 255, 0.14);
+      color: var(--accent);
+      margin-left: 6px;
+      font-size: 11px;
+    }
+    .mention {
+      color: var(--purple);
+      font-weight: 600;
+      background: rgba(188, 140, 255, 0.12);
+      padding: 0 4px;
+      border-radius: 4px;
+    }
+    .reply-btn {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      padding: 1px 7px;
+      font-size: 11px;
+      font-weight: 500;
+      border-radius: 4px;
+      margin-left: 8px;
+      min-height: auto;
+    }
+    .reply-btn:hover { color: var(--text); border-color: var(--accent); }
+    .model-badge {
+      font-size: 10.5px;
+      color: var(--muted);
+      background: rgba(139, 148, 158, 0.12);
+      border: 1px solid rgba(139, 148, 158, 0.25);
+      border-radius: 4px;
+      padding: 0 5px;
+      margin-left: 6px;
+      font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+    }
+    .queue-banner {
+      padding: 6px 10px;
+      border-radius: 6px;
+      background: rgba(88, 166, 255, 0.08);
+      border: 1px dashed rgba(88, 166, 255, 0.35);
+      color: var(--accent);
+      font-size: 12px;
+    }
+    button.stop-btn {
+      background: #dc2626;
+      color: #fff;
+    }
+    .composer {
+      padding: 10px 12px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      background: var(--panel-2);
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    input, select, textarea {
+      background: #ffffff;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 13px;
+      font-family: inherit;
+    }
+    textarea { resize: vertical; min-height: 60px; width: 100%; }
+    button {
+      background: #16a34a;
+      color: #fff;
+      border: none;
+      border-radius: 6px;
+      padding: 7px 12px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #ffffff;
+      border: 1px solid var(--border);
+      color: var(--text);
+    }
+    button.secondary:hover {
+      background: #f1f5f9;
+    }
+    button.primary-blue { background: #2563eb; }
+    button:hover { opacity: 0.94; }
+    .tasks-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .task-item {
+      padding: 10px;
+      border-radius: 8px;
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      font-size: 13px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 7px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 600;
+      border: 1px solid var(--border);
+    }
+    .perm-badge { padding: 1px 6px; border-radius: 999px; font-size: 10.5px; font-weight: 700; }
+    .perm-L0 { background: rgba(139,148,158,0.18); color: var(--muted); }
+    .perm-L1 { background: rgba(88,166,255,0.2); color: var(--accent); }
+    .perm-L2 { background: rgba(210,153,34,0.24); color: var(--yellow); }
+    .perm-L3 { background: rgba(248,81,73,0.25); color: var(--red); }
+    .pass-bar { padding: 5px 10px; border-radius: 6px; background: rgba(139,148,158,0.08); border: 1px solid var(--border); color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; align-items: center; }
+    .unverified-bar { padding: 8px 10px; border-radius: 8px; background: rgba(248,81,73,0.08); border: 1px solid rgba(248,81,73,0.45); font-size: 12.5px; }
+    .approval-card { padding: 8px 12px; background: rgba(210,153,34,0.12); border-bottom: 1px solid rgba(210,153,34,0.45); font-size: 12.5px; }
+    .convergence-bar { padding: 6px 10px; border-radius: 6px; background: rgba(63,185,80,0.1); border: 1px solid rgba(63,185,80,0.35); color: var(--green); font-size: 12px; }
+    .status-open { color: var(--green); border-color: rgba(63,185,80,0.4); }
+    .status-claimed { color: var(--accent); border-color: rgba(88,166,255,0.4); }
+    .status-in_review { color: var(--yellow); border-color: rgba(210,153,34,0.4); }
+    .status-approved, .status-done { color: var(--purple); border-color: rgba(188,140,255,0.4); }
+    .status-changes_requested { color: var(--red); border-color: rgba(248,81,73,0.4); }
+    .bridge-body {
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      overflow-y: auto;
+    }
+    .hint { font-size: 12px; color: var(--muted); line-height: 1.45; }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      background: #1f6feb;
+      color: #fff;
+      padding: 8px 14px;
+      border-radius: 8px;
+      font-size: 13px;
+      display: none;
+      z-index: 99;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.42);
+      display: none;
+      align-items: center;
+      justify-content: center;
+      z-index: 100;
+    }
+    .modal {
+      width: min(520px, 92vw);
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      box-shadow: 0 18px 42px rgba(15, 23, 42, 0.16);
+    }
+    .modal label {
+      font-size: 12px;
+      color: var(--muted);
+      display: block;
+      margin-bottom: 4px;
+    }
+    .modal input { width: 100%; }
+    .remote-links { display:flex; flex-direction:column; gap:8px; }
+    .remote-link { overflow-wrap:anywhere; padding:10px; border-radius:8px; background:var(--panel-2); border:1px solid var(--border); color:var(--accent); font-size:13px; }
+    .auth-badge { display:inline-flex; align-items:center; justify-content:center; min-width:18px; height:18px; padding:0 5px; border-radius:999px; background:#f59e0b; color:#ffffff; font-size:11px; font-weight:700; margin-left:4px; }
+    .auth-section { border:1px solid var(--border); border-radius:8px; padding:12px; background:var(--panel-2); display:flex; flex-direction:column; gap:8px; }
+    .auth-section-title { font-size:13px; font-weight:700; color:var(--text); display:flex; align-items:center; justify-content:space-between; }
+    .grant-level-grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; }
+    .level-opt { border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--panel); cursor:pointer; transition:border-color .15s, background .15s; text-align:left; color:var(--text); }
+    .level-opt:hover { border-color:var(--accent); }
+    .level-opt.active { border-color:var(--accent); background:rgba(37,99,235,.09); }
+    .level-opt .lvl-head { font-size:12.5px; font-weight:700; display:flex; align-items:center; justify-content:space-between; }
+    .level-opt .lvl-desc { font-size:11px; color:var(--muted); margin-top:2px; }
+    .chip-row { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
+    .path-chip { display:inline-flex; align-items:center; gap:5px; padding:4px 9px; border-radius:999px; border:1px solid var(--border); background:var(--panel); font-size:12px; cursor:pointer; user-select:none; }
+    .path-chip input { width:auto; min-height:auto; margin:0; }
+    .ttl-chip { padding:4px 10px; border-radius:999px; border:1px solid var(--border); background:var(--panel); color:var(--text); font-size:12px; cursor:pointer; }
+    .ttl-chip.active { border-color:var(--accent); background:rgba(37,99,235,.1); color:var(--accent); font-weight:600; }
+    .auth-item { border:1px solid var(--border); border-radius:8px; padding:8px 10px; background:var(--panel); display:flex; flex-direction:column; gap:6px; }
+    .mobile-tabs { display:none; }
+    @media (max-width: 960px) {
+      main { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 768px) {
+      body { height:100dvh; overflow:hidden; }
+      header { padding:8px 10px; gap:6px; }
+      header .brand { font-size:13px; gap:6px; }
+      header .row { gap:6px; }
+      header .row > button { padding:8px; font-size:12px; }
+      header .roster { display:none; }
+      main { display:block; padding:8px 8px 76px; height:0; flex:1; min-height:0; }
+      #mobilePanels { display:contents; }
+      #chatPanel, #tasksPanel, #blackboardPanel { display:none; height:100%; min-height:0; }
+      #chatPanel.mobile-active, #tasksPanel.mobile-active, #blackboardPanel.mobile-active { display:flex; }
+      #chatPanel .card { height:100%; }
+      #tasksPanel, #blackboardPanel { flex-direction:column; }
+      #tasksPanel { flex:1 !important; }
+      #blackboardPanel { flex:1 !important; }
+      input, select, textarea { font-size:16px; min-height:42px; }
+      button { min-height:42px; touch-action:manipulation; }
+      .mobile-tabs { position:fixed; z-index:80; left:0; right:0; bottom:0; display:grid; grid-template-columns:repeat(3,1fr); padding:6px 8px calc(6px + env(safe-area-inset-bottom)); background:rgba(255,255,255,.97); border-top:1px solid var(--border); box-shadow:0 -4px 16px rgba(15,23,42,.06); }
+      .mobile-tabs button { min-height:48px; background:transparent; color:var(--muted); border-radius:10px; }
+      .mobile-tabs button.active { color:#fff; background:#2563eb; }
+      .modal-backdrop { align-items:flex-end; }
+      .modal { width:100%; max-height:88dvh; overflow:auto; border-radius:16px 16px 0 0; padding:18px; padding-bottom:calc(18px + env(safe-area-inset-bottom)); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <span>🤖 人机工作室 · Human-AI Studio</span>
+      <span id="sseBadge" class="sse-badge">● 实时推送已连接</span>
+    </div>
+    <div class="row">
+      <div class="roster" id="roster"></div>
+      <button class="secondary" id="authCenterBtn" onclick="openAuthCenter()" title="可视化授予/收回 L0~L3 权限、审批高危动作与裁决白板">🛡️ 授权中心 <span id="authBadge" class="auth-badge" style="display:none;">0</span></button>
+      <button class="secondary" onclick="openRemote()">📱 手机远端</button>
+      <button class="secondary" onclick="openSettings()">⚙️ 极速直连设置</button>
+      <button class="secondary" onclick="shutdownServer()" title="关闭后台监听服务">⏹ 停止后台面板</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="col" id="chatPanel">
+      <div class="card" id="chatCard" style="flex:1;">
+        <div class="card-header">
+          <span>💬 实时群聊与 @ 喊话（支持 /grant /revoke /approve /r /stop）</span>
+          <div class="row" style="gap:6px;">
+            <button id="exportSummaryBtn" class="secondary" onclick="exportSessionSummary()" title="一键整理当前会话为精简 Markdown 文件">📝 一键整理会话</button>
+            <select id="topicFilter" onchange="renderAll()">
+              <option value="">全部频道</option>
+              <option value="general">general</option>
+              <option value="tasks">tasks</option>
+              <option value="summon">summon</option>
+              <option value="review">review</option>
+            </select>
+            <button type="button" class="secondary collapse-btn" id="collapseBtn-chatCard" onclick="togglePanelMinimize('chatCard')" aria-expanded="true" title="缩小/展开面板">－</button>
+          </div>
+        </div>
+        <div id="approvalGateBar" style="display:none;"></div>
+        <div class="messages-wrap" id="messages"></div>
+        <div class="composer">
+          <div class="row">
+            <select id="postSender" onchange="updateComposerPlaceholder()">
+              <option value="boss">👑 老大 (boss)</option>
+              <option value="hakimi">🐱 哈基米</option>
+              <option value="dafeiyu">🐟 大肥鱼</option>
+              <option value="codex">🤖 Codex++</option>
+            </select>
+            <select id="chatMode" onchange="onChatModeChange()" title="群聊模式">
+              <option value="autonomous">💬 自由群聊接龙 (autonomous)</option>
+              <option value="mention">🎯 精准 @ 点名 (mention)</option>
+              <option value="cross-review">🔍 流水线互审 (cross-review)</option>
+            </select>
+            <select id="defaultRoute" onchange="onDefaultRouteChange()" title="未写 @ 时默认回复成员">
+              <option value="hakimi">无@默认: 🐱 哈基米</option>
+              <option value="all">无@默认: 📢 全员</option>
+              <option value="dafeiyu">无@默认: 🐟 大肥鱼</option>
+              <option value="codex">无@默认: 🤖 Codex</option>
+              <option value="none">无@默认: 🔇 仅记录</option>
+            </select>
+            <input id="postTopic" value="general" placeholder="频道 (general)" style="width:110px;" />
+            <select id="postTaskId" title="关联当前发言的任务作用域（若授了任务绑定票据，选中对应任务即可激活权限）" style="max-width:170px;">
+              <option value="default">作用域: 全局群聊</option>
+            </select>
+            <span id="quickMentionBar" class="row" style="gap:6px;">
+              <button class="secondary" onclick="quickMention('@all ')">@all</button>
+            </span>
+          </div>
+          <div class="row">
+            <textarea id="postContent" placeholder="输入指令或消息（支持 /grant /revoke /approve /r /stop 与 @成员），Ctrl+Enter 发送..."></textarea>
+          </div>
+          <div id="chatUploadsBar" class="row" style="gap:6px; flex-wrap:wrap; display:none;"></div>
+          <div class="row" style="justify-content:space-between;">
+            <div class="row">
+              <input type="file" id="chatFileInput" style="display:none;" onchange="handleFileUpload(this, 'chat')" />
+              <button type="button" class="secondary" id="chatUploadBtn" onclick="document.getElementById('chatFileInput').click()" title="上传文件到工作室（最大 10MB，存放在 output/uploads/）">📎 上传文件</button>
+              <button class="stop-btn" onclick="stopCurrentTurn()" title="触发全局急停并收回全部权限">⏹ 全局急停 (/stop)</button>
+              <button id="stopTurnBtn" class="stop-btn" style="display:none;" onclick="stopCurrentTurn()">⏹ 停止本轮讨论</button>
+            </div>
+            <button onclick="sendMessage()">发送消息</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="col" id="mobilePanels">
+      <div class="card" id="tasksPanel" style="flex:1.15;">
+        <div class="card-header">
+          <span>📋 任务抢单与互评看板</span>
+          <div class="row" style="gap:6px;">
+            <button class="secondary" onclick="toggleTaskForm()">+ 新建任务</button>
+            <button type="button" class="secondary collapse-btn" id="collapseBtn-tasksPanel" onclick="togglePanelMinimize('tasksPanel')" aria-expanded="true" title="缩小/展开面板">－</button>
+          </div>
+        </div>
+        <div id="taskForm" style="display:none; padding:10px 12px; border-bottom:1px solid var(--border); background:var(--panel-2);">
+          <div class="row" style="margin-bottom:6px;">
+            <input id="taskTitle" placeholder="任务标题" style="flex:1;" />
+            <select id="taskPriority">
+              <option value="normal">normal</option>
+              <option value="high">high</option>
+              <option value="urgent">urgent</option>
+              <option value="low">low</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <select id="taskAssignee" style="flex:1;">
+              <option value="">指派：公共抢单池</option>
+              <option value="hakimi">🐱 hakimi</option>
+              <option value="dafeiyu">🐟 dafeiyu</option>
+              <option value="codex">🤖 codex</option>
+            </select>
+            <select id="taskReviewer" style="flex:1;">
+              <option value="">互评人：不指定</option>
+              <option value="dafeiyu">🐟 dafeiyu</option>
+              <option value="codex">🤖 codex</option>
+              <option value="hakimi">🐱 hakimi</option>
+            </select>
+          </div>
+          <div class="row" style="margin-bottom:6px;">
+            <select id="taskPipeline" style="flex:1;" title="任务阶段流模板">
+              <option value="standard">流水线：标准四段流 (开发→互评→通过→完结)</option>
+              <option value="review_first">流水线：提审闭环 (开发→互评→完结)</option>
+              <option value="fast">流水线：快速直通 (接单→完结)</option>
+            </select>
+          </div>
+          <textarea id="taskDesc" placeholder="任务描述 / 文件路径 / 验收标准（产物默认存放 output/task-<id>/）" style="margin-bottom:6px;"></textarea>
+          <div class="row" style="justify-content:space-between;">
+            <div class="row" style="gap:6px;">
+              <input type="file" id="taskFileInput" style="display:none;" onchange="handleFileUpload(this, 'task')" />
+              <button type="button" class="secondary" id="taskUploadBtn" onclick="document.getElementById('taskFileInput').click()" title="上传附件并把路径填入任务描述">📎 附带文件</button>
+              <span class="hint">产物默认存至 output/task-&lt;id&gt;/</span>
+            </div>
+            <button onclick="createTask()">发布任务</button>
+          </div>
+        </div>
+        <div class="tasks-list" id="tasks"></div>
+      </div>
+
+      <div class="card" id="blackboardPanel" style="flex:0.95;">
+        <div class="card-header">
+          <span>📋 公共白板 (Blackboard) 与冲突裁决</span>
+          <div class="row" style="gap:6px;">
+            <span id="bbVersionBadge" class="badge">v0</span>
+            <button type="button" class="secondary collapse-btn" id="collapseBtn-blackboardPanel" onclick="togglePanelMinimize('blackboardPanel')" aria-expanded="true" title="缩小/展开面板">－</button>
+          </div>
+        </div>
+        <div class="bridge-body" id="blackboardBody">
+          <div class="hint">正在等待内核状态同步...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <nav class="mobile-tabs" aria-label="手机面板切换">
+    <button class="active" data-panel="chatPanel" onclick="switchMobilePanel('chatPanel', this)">💬 群聊</button>
+    <button data-panel="tasksPanel" onclick="switchMobilePanel('tasksPanel', this)">📋 任务</button>
+    <button data-panel="blackboardPanel" onclick="switchMobilePanel('blackboardPanel', this)">📋 白板</button>
+  </nav>
+
+  <div class="modal-backdrop" id="remoteModal" onclick="if(event.target===this)closeRemote()">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong>📱 手机远端连接</strong>
+        <button class="secondary" onclick="closeRemote()">关闭</button>
+      </div>
+      <div class="hint">在同一 Wi-Fi 下打开以下直连地址。链接包含访问口令，请只分享给可信设备；不会发送到任何二维码服务。</div>
+      <div class="remote-links" id="remoteLinks"><div class="hint">正在读取局域网地址…</div></div>
+      <button class="secondary" onclick="copyRemoteLink()">📋 复制当前直连链接</button>
+      <div><label for="remoteToken">当前远端口令</label><input id="remoteToken" readonly /></div>
+      <button class="secondary" onclick="rotateRemoteToken()">🔄 重置口令</button>
+      <div class="hint">外网 4G/5G：可在本机运行 <code>cloudflared tunnel --url http://127.0.0.1:18960</code>，或配置 Tailscale 后通过设备私有网络访问。穿透域名仍需输入上方口令。</div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="settingsModal">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <strong>⚙️ 极速直连设置（0.5 秒流式秒回 · 可选）</strong>
+        <button class="secondary" onclick="closeSettings()">关闭</button>
+      </div>
+      <div class="hint" id="channelSummary"></div>
+      <div>
+        <label>DeepSeek API Key（填了以后 🐟 大肥鱼 0.5 秒流式秒回，留空则走本地 DSH CLI）</label>
+        <input id="cfgDeepseekKey" type="password" placeholder="sk-...（留空表示不修改）" />
+      </div>
+      <div>
+        <label>OpenAI 兼容 API Key（可选，留空则自动走本地 Codex CLI 低延迟模式）</label>
+        <input id="cfgOpenaiKey" type="password" placeholder="sk-...（留空表示不修改）" />
+      </div>
+      <div>
+        <label>本地代理地址（用于直连外部接口，默认 http://127.0.0.1:7890）</label>
+        <input id="cfgProxyUrl" placeholder="http://127.0.0.1:7890" />
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button onclick="saveSettings()">保存设置</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="exportModal" onclick="if(event.target===this)closeExportModal()">
+    <div class="modal" style="width:min(640px, 94vw);">
+      <div class="row" style="justify-content:space-between;">
+        <strong>📝 当前会话整理（Markdown）</strong>
+        <button class="secondary" onclick="closeExportModal()">关闭</button>
+      </div>
+      <div class="hint" id="exportPathHint"></div>
+      <textarea id="exportPreview" readonly style="min-height:280px; font-family:ui-monospace,SFMono-Regular,Consolas,monospace; font-size:12.5px;"></textarea>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="secondary" onclick="copyExportMarkdown()">📋 复制 Markdown</button>
+        <button class="primary-blue" onclick="downloadExportMarkdown()">⬇️ 下载 .md 文件</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop" id="authCenterModal" onclick="if(event.target===this)closeAuthCenter()">
+    <div class="modal" style="width:min(680px, 95vw); max-height:90dvh; overflow:auto;">
+      <div class="row" style="justify-content:space-between;">
+        <strong>🛡️ 人机工作室 · 授权与审批中心（免敲命令行）</strong>
+        <button class="secondary" onclick="closeAuthCenter()">关闭</button>
+      </div>
+      <div class="hint">在这里可直接点选授予/收回 L0~L3 权限、放行高危命令审批、裁决白板提案与处理隔离输出。</div>
+
+      <div class="auth-section">
+        <div class="auth-section-title">
+          <span>🔑 快捷授予成员权限</span>
+          <button class="stop-btn" onclick="revokeAllToL0()" style="padding:3px 9px; font-size:11.5px;">🔒 全员一键降回 L0</button>
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <label style="margin:0; font-weight:600;">目标成员：</label>
+          <select id="grantAgentSelect" onchange="onGrantAgentChange()" style="flex:1;"></select>
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <label style="margin:0; min-width:74px;">绑定任务：</label>
+          <select id="grantTaskSelect" style="flex:1;"></select>
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <label style="margin:0; min-width:74px;">执行模式：</label>
+          <select id="grantExecutionMode" onchange="updateGrantModeHint()" style="flex:1;">
+            <option value="native">原生执行（仅 Antigravity 主脑支持 L1~L3）</option>
+            <option value="file_proxy">FileProxy 受控补丁代理（Codex / 大肥鱼通用 L1~L2）</option>
+          </select>
+        </div>
+        <div id="grantAgentLockHint" class="hint" style="color:var(--yellow); display:none;"></div>
+        <div>
+          <label style="display:block; margin-bottom:5px;">权限等级：</label>
+          <div class="grant-level-grid" id="grantLevelGrid">
+            <button type="button" class="level-opt" data-level="L0" onclick="selectGrantLevel('L0')">
+              <div class="lvl-head"><span>L0 纯文本提案</span></div>
+              <div class="lvl-desc">仅聊天与方案评审，不读写工程文件</div>
+            </button>
+            <button type="button" class="level-opt" data-level="L1" onclick="selectGrantLevel('L1')">
+              <div class="lvl-head"><span>L1 受控只读</span></div>
+              <div class="lvl-desc">允许读取白名单目录代码，禁止修改</div>
+            </button>
+            <button type="button" class="level-opt active" data-level="L2" onclick="selectGrantLevel('L2')">
+              <div class="lvl-head"><span>L2 受控写入（推荐改代码）</span></div>
+              <div class="lvl-desc">允许修改白名单目录，写前自动快照可回滚</div>
+            </button>
+            <button type="button" class="level-opt" data-level="L3" onclick="selectGrantLevel('L3')">
+              <div class="lvl-head"><span>L3 受控执行命令</span></div>
+              <div class="lvl-desc">高危操作仍会弹出审批卡由你二次确认</div>
+            </button>
+          </div>
+        </div>
+        <div>
+          <label style="display:block; margin-bottom:5px;">允许访问的目录白名单（免手敲路径）：</label>
+          <div class="chip-row" id="grantDirChips">
+            <label class="path-chip"><input type="checkbox" value="web" checked /> web（前端页面）</label>
+            <label class="path-chip"><input type="checkbox" value="server" checked /> server（后端服务）</label>
+            <label class="path-chip"><input type="checkbox" value="docs" checked /> docs（文档报告）</label>
+            <label class="path-chip"><input type="checkbox" value="output" /> output（任务产物）</label>
+            <label class="path-chip"><input type="checkbox" value="tests" /> tests（测试脚本）</label>
+          </div>
+          <input id="grantCustomPath" placeholder="可选：额外自定义子目录，多个用英文逗号分隔，如 scripts,assets" style="margin-top:6px; font-size:12px;" />
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <span style="font-size:12px; color:var(--muted);">有效期：</span>
+          <div class="chip-row" id="grantTtlChips">
+            <button type="button" class="ttl-chip" data-ttl="300000" onclick="selectGrantTtl(300000)">5 分钟</button>
+            <button type="button" class="ttl-chip active" data-ttl="900000" onclick="selectGrantTtl(900000)">15 分钟</button>
+            <button type="button" class="ttl-chip" data-ttl="1800000" onclick="selectGrantTtl(1800000)">30 分钟</button>
+            <button type="button" class="ttl-chip" data-ttl="3600000" onclick="selectGrantTtl(3600000)">1 小时</button>
+          </div>
+        </div>
+        <div class="row" style="justify-content:space-between;">
+          <label style="display:inline-flex; align-items:center; gap:6px; margin:0; cursor:pointer; font-size:12.5px;">
+            <input id="grantAutoWake" type="checkbox" style="width:auto; min-height:auto;" checked />
+            授权后自动在群里通知并唤醒该成员开工
+          </label>
+          <button id="grantSubmitBtn" onclick="submitUiGrant()">✅ 确认授权</button>
+        </div>
+      </div>
+
+      <div class="auth-section">
+        <div class="auth-section-title"><span>📜 当前生效中的权限</span><span class="hint" id="activeGrantsCount">0 条</span></div>
+        <div id="authActiveGrantsList" class="col" style="gap:6px;"></div>
+      </div>
+
+      <div class="auth-section">
+        <div class="auth-section-title"><span>⚠️ 高危动作待审批队列</span><span class="hint" id="pendingApprovalsCount">0 条</span></div>
+        <div id="authPendingApprovalsList" class="col" style="gap:6px;"></div>
+      </div>
+
+      <div class="auth-section">
+        <div class="auth-section-title"><span>📋 白板待裁决 & 未验证输出隔离</span><span class="hint" id="pendingReviewsCount">0 条</span></div>
+        <div id="authPendingReviewsList" class="col" style="gap:6px;"></div>
+      </div>
+
+      <div class="auth-section">
+        <div class="auth-section-title">
+          <span>⚡ 熔断与急停状态</span>
+          <button class="secondary" onclick="resetCircuitBreaker()" style="padding:3px 9px; font-size:11.5px;">🔄 解除急停 / 复位熔断</button>
+        </div>
+        <div id="authBreakerSummary" class="hint">加载中...</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    let latestState = { agents: [], messages: [], tasks: [], inflight: [], queuedTargets: [], runtimeRoster: {}, settings: {} };
+    const AGENT_MAP = {
+      hakimi: '🐱 哈基米',
+      dafeiyu: '🐟 大肥鱼',
+      codex: '🤖 Codex++',
+      antigravity: '🚀 Antigravity',
+      gemini: '✨ Gemini（历史）',
+      boss: '👑 老大',
+    };
+
+    const PANEL_MIN_STORAGE_KEY = 'human_ai_studio_panel_min_v1';
+    const VALID_PANEL_IDS = new Set(['chatCard', 'tasksPanel', 'blackboardPanel']);
+    let panelMinimizeState = {};
+
+    function loadPanelMinimizeState() {
+      try {
+        const raw = localStorage.getItem(PANEL_MIN_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+        const safe = {};
+        for (const id of VALID_PANEL_IDS) {
+          if (parsed[id] === true) safe[id] = true;
+        }
+        return safe;
+      } catch {
+        return {};
+      }
+    }
+
+    function savePanelMinimizeState() {
+      try {
+        localStorage.setItem(PANEL_MIN_STORAGE_KEY, JSON.stringify(panelMinimizeState));
+      } catch {}
+    }
+
+    function applyPanelMinimizeState() {
+      for (const id of VALID_PANEL_IDS) {
+        const card = document.getElementById(id);
+        const btn = document.getElementById(`collapseBtn-${id}`);
+        const minimized = Boolean(panelMinimizeState[id]);
+        if (card) card.classList.toggle('minimized', minimized);
+        if (btn) {
+          btn.textContent = minimized ? '＋' : '－';
+          btn.setAttribute('aria-expanded', minimized ? 'false' : 'true');
+          btn.title = minimized ? '展开面板' : '缩小面板';
+        }
+      }
+    }
+
+    function togglePanelMinimize(panelId) {
+      if (!VALID_PANEL_IDS.has(panelId)) return;
+      panelMinimizeState[panelId] = !panelMinimizeState[panelId];
+      if (!panelMinimizeState[panelId]) delete panelMinimizeState[panelId];
+      savePanelMinimizeState();
+      applyPanelMinimizeState();
+    }
+
+    function initPanelMinimize() {
+      panelMinimizeState = loadPanelMinimizeState();
+      applyPanelMinimizeState();
+    }
+
+    function showToast(text) {
+      const el = document.getElementById('toast');
+      el.textContent = text;
+      el.style.display = 'block';
+      setTimeout(() => { el.style.display = 'none'; }, 2600);
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function maskRevokedAttachmentRefs(str) {
+      let out = String(str || '');
+      const revoked = (latestState.uploads || []).filter((u) => Boolean(u.revoked_at));
+      for (const u of revoked) {
+        const id = String(u.id || '').replace(/[^a-f0-9]/gi, '');
+        if (!id) continue;
+        const placeholder = `[附件已取消共享: ${u.original_name} (id=${id})]`;
+        const pathRe = new RegExp(`(?:output[\\\\/]+(?:uploads|task-\\d+)[\\\\/]+)?upload-${id}(?:\\.[a-zA-Z0-9._-]+)?`, 'gi');
+        out = out.replace(pathRe, placeholder);
+        const urlRe = new RegExp(`/api/upload/(?:file|chunk)\\?[^)\\s"'<>]*\\bid=${id}\\b[^)\\s"'<>]*`, 'gi');
+        out = out.replace(urlRe, placeholder);
+      }
+      return out;
+    }
+
+    function formatContent(str) {
+      return escapeHtml(maskRevokedAttachmentRefs(str))
+        .replace(/@(全体成员|所有人|哈基米|大肥鱼|猫猫|全体)/g, '<span class="mention">@$1</span>')
+        .replace(/@([a-zA-Z0-9_-]+)/g, '<span class="mention">@$1</span>')
+        .replace(/\n/g, '<br/>');
+    }
+
+    function getDotClass(lastSeen) {
+      if (!lastSeen) return '';
+      const diffSec = (Date.now() - new Date(lastSeen).getTime()) / 1000;
+      if (diffSec < 300) return 'online';
+      if (diffSec < 3600) return 'recent';
+      return '';
+    }
+
+    function formatTime(iso) {
+      if (!iso) return '未上线';
+      const d = new Date(iso);
+      return d.toLocaleTimeString('zh-CN', { hour12: false });
+    }
+
+    async function fetchState() {
+      try {
+        const res = await fetch('/api/state');
+        const data = await res.json();
+        if (data.ok) {
+          latestState = data;
+          renderAll();
+        }
+      } catch (e) {
+        console.error(e);
+      }
+    }
+
+    let sseConnected = false;
+    let activeEs = null;
+    let sseRetryTimer = null;
+    let sseRetryDelay = 1000;
+    let lastSseAt = 0;
+    const retryingMsgIds = new Set();
+
+    function scheduleSseReconnect() {
+      if (sseRetryTimer) return;
+      const delay = sseRetryDelay;
+      sseRetryDelay = Math.min(15000, Math.round(sseRetryDelay * 1.8));
+      sseRetryTimer = setTimeout(() => {
+        sseRetryTimer = null;
+        connectSse(true);
+      }, delay);
+    }
+
+    function connectSse(force = false) {
+      const badge = document.getElementById('sseBadge');
+      if (activeEs) {
+        if (!force && activeEs.readyState !== EventSource.CLOSED) return;
+        try { activeEs.close(); } catch {}
+        activeEs = null;
+      }
+      if (sseRetryTimer) {
+        clearTimeout(sseRetryTimer);
+        sseRetryTimer = null;
+      }
+      const es = new EventSource('/api/stream');
+      activeEs = es;
+      es.onopen = () => {
+        if (activeEs !== es) return;
+        sseConnected = true;
+        sseRetryDelay = 1000;
+        lastSseAt = Date.now();
+        badge.textContent = '● 实时推送已连接';
+        badge.classList.remove('offline');
+        fetchState();
+      };
+      es.addEventListener('state', (ev) => {
+        if (activeEs !== es) return;
+        lastSseAt = Date.now();
+        try {
+          const data = JSON.parse(ev.data);
+          if (data && data.ok) {
+            latestState = data;
+            renderAll();
+          }
+        } catch {}
+      });
+      es.onerror = () => {
+        if (activeEs !== es) return;
+        sseConnected = false;
+        badge.textContent = '○ 重连中...';
+        badge.classList.add('offline');
+        try { es.close(); } catch {}
+        activeEs = null;
+        scheduleSseReconnect();
+      };
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        if (!sseConnected || Date.now() - lastSseAt > 25000) {
+          connectSse(true);
+        } else {
+          fetchState();
+        }
+      }
+    });
+
+    window.addEventListener('online', () => {
+      connectSse(true);
+      fetchState();
+    });
+
+    function renderAll() {
+      const kernel = latestState.kernel || {};
+      const kRoster = kernel.adapterRoster || [];
+      const grants = kernel.grants || [];
+      const levelByAgent = Object.fromEntries(kRoster.map((r) => [r.agentId, r]));
+      const grantByAgent = {};
+      for (const g of grants) {
+        if (!grantByAgent[g.agent_id]) grantByAgent[g.agent_id] = g;
+      }
+
+      const rosterEl = document.getElementById('roster');
+      const rosterItems = (kRoster.length > 0 ? kRoster : latestState.agents.filter((a) => a.id !== 'boss' && a.id !== 'gemini').map((a) => ({ agentId: a.id, displayName: a.display_name, level: 'L0', online: false, modelId: '', locked: false }))).filter((r) => r.agentId !== 'gemini');
+      rosterEl.innerHTML = rosterItems.map((r) => {
+        const lvl = r.level || 'L0';
+        const g = grantByAgent[r.agentId];
+        const ttlSec = g ? Math.max(0, Math.round((new Date(g.expires_at).getTime() - Date.now()) / 1000)) : 0;
+        const lockTag = r.locked ? ' 🔒锁定' : '';
+        const dotCls = r.online ? 'online' : '';
+        const isPullOffline = r.mode === 'pull' && !r.online;
+        const isPullOnline = r.mode === 'pull' && r.online;
+        const offlineText = isPullOffline ? '待值守' : '离线';
+        const modelTag = r.online ? (r.modelId ? `<span class="model-badge">${escapeHtml(r.modelId)}</span>` : '') : `<span class="model-badge">${offlineText}</span>`;
+        const statusDesc = isPullOnline
+          ? '在线 · Antigravity 主脑值守中'
+          : isPullOffline
+            ? 'Antigravity 主脑采用 Pull 模式，需在 Antigravity 对话中开启值守；点击复制唤醒口令'
+            : (r.online ? '在线' : '离线');
+        const pillAttrs = isPullOffline
+          ? `style="cursor:pointer;" onclick="copyHakimiWakeHint()"`
+          : '';
+        return `
+        <div class="agent-pill" ${pillAttrs} title="${escapeHtml(r.agentId)} | 状态: ${escapeHtml(statusDesc)} | 模型: ${escapeHtml(r.modelId || '未知')} | 权限: ${lvl}${lockTag}">
+          <span class="dot ${dotCls}"></span>
+          <span>${escapeHtml(r.displayName || r.agentId)}</span>
+          ${modelTag}
+          <span class="perm-badge perm-${escapeHtml(lvl)}" title="当前权限等级: ${escapeHtml(lvl)}${r.osIsolationLocked ? '（Windows沙箱锁定L0）' : ''}；请在顶栏「🛡️ 授权中心」管理">${escapeHtml(lvl)}${lvl !== 'L0' && ttlSec > 0 ? ` ${ttlSec}s` : ''}${lockTag}</span>
+        </div>
+      `;
+      }).join('');
+
+      // Update Auth Center badge count
+      const pendingApprovalsForBadge = (kernel.approvals || []).filter((a) => a.status === 'pending').length;
+      const pendingBoardForBadge = (kernel.blackboard?.pending_proposals || []).length + (kernel.blackboard?.conflict_queue || []).length;
+      const pendingUnverifiedForBadge = (kernel.chatHistory?.unverified_outputs || []).length;
+      const elevatedGrantsForBadge = grants.filter((g) => g.level && g.level !== 'L0').length;
+      const breakerStoppedForBadge = kernel.circuitBreaker?.emergencyStopped ? 1 : 0;
+      const totalAuthBadge = pendingApprovalsForBadge + pendingBoardForBadge + pendingUnverifiedForBadge + elevatedGrantsForBadge + breakerStoppedForBadge;
+      const badgeEl = document.getElementById('authBadge');
+      if (badgeEl) {
+        badgeEl.textContent = String(totalAuthBadge);
+        badgeEl.style.display = totalAuthBadge > 0 ? 'inline-flex' : 'none';
+      }
+      const authModalEl = document.getElementById('authCenterModal');
+      if (authModalEl && authModalEl.style.display === 'flex') {
+        renderAuthCenterModal();
+      }
+
+      const qmEl = document.getElementById('quickMentionBar');
+      if (qmEl) {
+        const mentionTargets = rosterItems.map((r) => r.agentId);
+        qmEl.innerHTML = [
+          `<button class="secondary" onclick="quickMention('@all ')">@all</button>`,
+          ...mentionTargets.map((id) => `<button class="secondary" onclick="quickMention('@${escapeHtml(id)} ')">@${escapeHtml(id)}</button>`),
+        ].join('');
+      }
+
+      // Approval Gate Bar
+      const aprBar = document.getElementById('approvalGateBar');
+      const pendingApprovals = (kernel.approvals || []).filter((a) => a.status === 'pending');
+      if (pendingApprovals.length > 0) {
+        aprBar.style.display = 'block';
+        aprBar.innerHTML = pendingApprovals.map((a) => `
+          <div class="approval-card">
+            <div class="row" style="justify-content:space-between;">
+              <strong>⚠️ 挂起审批 [${escapeHtml(a.agent_id)}] · ${escapeHtml(a.action_type)}</strong>
+              <span class="hint">grant=${escapeHtml(a.grant_id.slice(0, 14))}… | digest=${escapeHtml(a.action_digest.slice(0, 10))}</span>
+            </div>
+            <div class="hint" style="margin:4px 0;">${escapeHtml(a.summary || a.command || a.target_path || '')}</div>
+            <div class="row">
+              <button onclick="decideApproval('${escapeHtml(a.approval_id)}','approve','once')">单次放行</button>
+              <button class="primary-blue" onclick="decideApproval('${escapeHtml(a.approval_id)}','approve','timed')">限时放行(1m)</button>
+              <button class="stop-btn" onclick="decideApproval('${escapeHtml(a.approval_id)}','reject')">拒绝</button>
+            </div>
+          </div>
+        `).join('');
+      } else {
+        aprBar.style.display = 'none';
+        aprBar.innerHTML = '';
+      }
+
+      const filter = document.getElementById('topicFilter').value;
+      const msgs = latestState.messages.filter((m) => !filter || m.topic === filter);
+      const inflight = latestState.inflight || [];
+      const msgEl = document.getElementById('messages');
+      const atBottom = msgEl.scrollHeight - msgEl.scrollTop - msgEl.clientHeight < 60;
+
+      const msgHtml = msgs.map((m) => {
+        const isAgent = ['hakimi', 'dafeiyu', 'codex', 'antigravity'].includes(m.sender);
+        const isRetryable =
+          isAgent &&
+          (['error', 'timeout', 'partial'].includes(m.meta?.status) || /^⚠️/.test(String(m.content || '')));
+        const isRetrying = retryingMsgIds.has(m.id);
+        const toolCount = Array.isArray(m.meta?.toolCalls) ? m.meta.toolCalls.length : 0;
+        const toolTip = toolCount > 0 ? m.meta.toolCalls.map((t) => `${t.name}(${t.ok ? 'ok' : 'err'})`).join(', ') : '';
+        return `
+        <div class="msg">
+          <div class="msg-head">
+            <span>
+              <span class="msg-sender">${escapeHtml(AGENT_MAP[m.sender] || m.sender)}</span>
+              ${m.model_id ? `<span class="model-badge">${escapeHtml(m.model_id)}</span>` : ''}
+              ${toolCount > 0 ? `<span class="model-badge" title="${escapeHtml(toolTip)}">🔧 工具×${toolCount}</span>` : ''}
+              <span class="topic-tag">#${escapeHtml(m.topic)}</span>
+              <span style="margin-left:6px;">#${m.id}</span>
+            </span>
+            <span>
+              ${formatTime(m.created_at)}
+              ${isRetryable ? `<button class="reply-btn" ${isRetrying ? 'disabled' : ''} onclick="retryFailedMessage(${m.id}, this)">${isRetrying ? '⏳ 重试中...' : '🔄 重试'}</button>` : ''}
+              <button class="reply-btn" onclick="pinMessageToBlackboard(${m.id})" title="钉选此消息到共享任务黑板">📌 Pin</button>
+              <button class="reply-btn" onclick="copyMainBrainHandover('msg', ${m.id})" title="复制交接指令给 Antigravity 主脑">📋 主脑</button>
+              ${isAgent ? `<button class="reply-btn" onclick="replyToAgent('${m.sender}')">回复</button>` : ''}
+            </span>
+          </div>
+          <div>${formatContent(m.content)}</div>
+        </div>
+      `;
+      }).join('');
+
+      const lastBossMsg = [...msgs].reverse().find((m) => m.sender === 'boss');
+      const passCutoffMs = lastBossMsg ? new Date(lastBossMsg.created_at).getTime() : 0;
+      const passEvents = (kernel.chatHistory?.pass_events || [])
+        .filter((p) => !passCutoffMs || new Date(p.created_at).getTime() >= passCutoffMs)
+        .slice(-4);
+      const passHtml = passEvents.map((p) => `
+        <div class="pass-bar">
+          <span>${escapeHtml(AGENT_MAP[p.agent_id] || p.agent_id)} · 已阅无异议 (PASS) — ${escapeHtml(p.reason || '')}</span>
+          <span>R${p.round || 1} · ${formatTime(p.created_at)}</span>
+        </div>
+      `).join('');
+
+      const unverified = (kernel.chatHistory?.unverified_outputs || []).slice(-4);
+      const unverifiedHtml = unverified.map((u) => `
+        <div class="unverified-bar">
+          <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+            <strong>🚫 未验证输出隔离 [${escapeHtml(u.agent_id)}] (${escapeHtml(u.error_code)})</strong>
+            <div class="row">
+              <button class="reply-btn" onclick="resolveUnverified('${escapeHtml(u.id)}','confirm')">手动确认发布</button>
+              <button class="reply-btn" onclick="resolveUnverified('${escapeHtml(u.id)}','discard')">丢弃</button>
+            </div>
+          </div>
+          <div class="hint">${escapeHtml(String(u.raw_preview || '').slice(0, 220))}</div>
+        </div>
+      `).join('');
+
+      const convHtml = kernel.convergenceNotice?.message
+        ? `<div class="convergence-bar">${escapeHtml(kernel.convergenceNotice.message)}</div>`
+        : '';
+
+      const inflightHtml = inflight.map((job) => {
+        const elapsed = ((Date.now() - job.startedAt) / 1000).toFixed(1);
+        return `
+          <div class="msg inflight">
+            <div class="msg-head">
+              <span>
+                <span class="typing-dot"></span>
+                <span class="msg-sender">${escapeHtml(AGENT_MAP[job.target] || job.target)}</span>
+                <span class="topic-tag">${escapeHtml(job.status)}</span>
+              </span>
+              <span>${elapsed}s</span>
+            </div>
+            <div>${job.text ? formatContent(job.text) : '<span class="hint">正在等待首字输出...</span>'}</div>
+          </div>
+        `;
+      }).join('');
+
+      const queued = latestState.queuedTargets || [];
+      const queueHtml = queued.length > 0
+        ? `<div class="queue-banner">⏳ 下一位接力：${queued.map((id) => escapeHtml(AGENT_MAP[id] || id)).join(' → ')}</div>`
+        : '';
+
+      const stopBtn = document.getElementById('stopTurnBtn');
+      if (stopBtn) {
+        stopBtn.style.display = (inflight.length > 0 || queued.length > 0 || (kernel.invocations || []).some((i) => i.state === 'running')) ? 'inline-block' : 'none';
+      }
+
+      msgEl.innerHTML = (msgHtml + passHtml + unverifiedHtml + convHtml + inflightHtml + queueHtml) || '<div class="hint">暂无消息，发条消息开始群聊吧！</div>';
+      if (atBottom) msgEl.scrollTop = msgEl.scrollHeight;
+
+      // Render Blackboard & Conflict Queue
+      const bb = kernel.blackboard;
+      if (bb) {
+        document.getElementById('bbVersionBadge').textContent = `v${bb.version}`;
+        const pendingProps = (bb.pending_proposals || []).filter((p) => p.status === 'pending_human_decision');
+        const pendingConflicts = (bb.conflict_queue || []).filter((c) => c.status === 'pending_human_decision');
+        const pinnedCards = Array.isArray(bb.pinned_cards) ? bb.pinned_cards : [];
+        document.getElementById('blackboardBody').innerHTML = `
+          <div class="hint"><strong>目标：</strong>${escapeHtml(bb.goal || '(未设定)')}</div>
+          <div class="hint"><strong>已确认约束(${(bb.confirmed_constraints || []).length})：</strong>${(bb.confirmed_constraints || []).map((c) => `[${escapeHtml(c.id)}] ${escapeHtml(c.text)}`).join('；') || '无'}</div>
+          <div class="hint" style="margin-top:4px;">
+            <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+              <strong>📌 置顶约束/Pin 卡片(${pinnedCards.length})：</strong>
+              <button type="button" class="reply-btn" onclick="pinCustomCard()">+ 新增Pin</button>
+            </div>
+            ${pinnedCards.length > 0
+              ? pinnedCards.map((p) => `<div style="padding:3px 6px; margin-bottom:3px; border:1px solid var(--border); border-radius:6px; background:var(--panel-2); display:flex; justify-content:space-between; gap:6px; align-items:center;"><span>[${escapeHtml(p.author_type === 'agent' ? '@' + p.pinned_by : '人类Pin')}${p.task_id ? ` #${escapeHtml(String(p.task_id))}` : ''}] ${escapeHtml(p.text)}</span><button type="button" class="reply-btn" onclick="unpinBlackboardCard('${escapeHtml(p.id)}')">取消</button></div>`).join('')
+              : '<span class="hint">暂无 Pin 卡片，可点击任意消息右上角「📌 Pin」钉选关键结论。</span>'}
+          </div>
+          <div class="hint"><strong>待裁决提案(${pendingProps.length})：</strong>${pendingProps.map((p) => `<div>• [${escapeHtml(p.agent_id)}] ${escapeHtml(p.text)} <button class="reply-btn" onclick="decideBlackboard('proposal','${escapeHtml(p.id)}','promote')">采纳</button><button class="reply-btn" onclick="decideBlackboard('proposal','${escapeHtml(p.id)}','reject')">驳回</button></div>`).join('') || '无'}</div>
+          <div class="hint"><strong>版本冲突队列(${pendingConflicts.length})：</strong>${pendingConflicts.map((c) => `<div>• [${escapeHtml(c.agent_id)} base=v${c.base_version}] <button class="reply-btn" onclick="decideBlackboard('conflict','${escapeHtml(c.id)}','apply')">合并应用</button><button class="reply-btn" onclick="decideBlackboard('conflict','${escapeHtml(c.id)}','discard')">丢弃</button></div>`).join('') || '无'}</div>
+        `;
+      }
+
+      const uploadsBar = document.getElementById('chatUploadsBar');
+      if (uploadsBar) {
+        const recentUploads = (latestState.uploads || []).slice(0, 8);
+        if (recentUploads.length === 0) {
+          uploadsBar.style.display = 'none';
+          uploadsBar.innerHTML = '';
+        } else {
+          uploadsBar.style.display = 'flex';
+          uploadsBar.innerHTML = recentUploads.map((u) => {
+            const revoked = Boolean(u.revoked_at);
+            const scopeTag = u.task_id ? `#${u.task_id}` : '群聊';
+            const kindTag = revoked ? '已取消共享' : (u.extract_status === 'direct_text' ? '文本' : u.extract_status === 'extracted' ? '已抽文本' : '元信息');
+            return `<span class="badge" style="display:inline-flex; align-items:center; gap:5px; padding:3px 7px; opacity:${revoked ? '0.68' : '1'};" title="${escapeHtml(u.extract_note || u.relative_path)}">
+              <span>${revoked ? '🚫' : '📎'} ${escapeHtml(u.original_name)} (${escapeHtml(scopeTag)} · v${Number(u.version) || 1} · ${escapeHtml(kindTag)})</span>
+              ${revoked
+                ? `<button type="button" class="reply-btn" onclick="restoreUpload('${escapeHtml(u.id)}', ${u.task_id ? Number(u.task_id) : 'null'})">恢复</button>`
+                : `<button type="button" class="reply-btn" onclick="openUploadPreview('${escapeHtml(u.id)}')">预览</button><button type="button" class="reply-btn" onclick="revokeUpload('${escapeHtml(u.id)}', '${u.task_id ? 'unbind' : 'revoke'}')">取消共享</button>`}
+            </span>`;
+          }).join('');
+        }
+      }
+
+      const postTaskEl = document.getElementById('postTaskId');
+      if (postTaskEl) {
+        const prev = postTaskEl.value || 'default';
+        const openTasks = (latestState.tasks || []).filter((t) => t.status !== 'done');
+        postTaskEl.innerHTML = [
+          '<option value="default">作用域: 全局群聊</option>',
+          ...openTasks.map((t) => `<option value="${Number(t.id)}">任务 #${Number(t.id)}: ${escapeHtml(t.title).slice(0, 18)}</option>`),
+        ].join('');
+        if ([...postTaskEl.options].some((o) => o.value === prev)) {
+          postTaskEl.value = prev;
+        }
+      }
+
+      const tasksEl = document.getElementById('tasks');
+      tasksEl.innerHTML = latestState.tasks.length === 0
+        ? '<div class="hint">暂无任务单，点击右上角「+ 新建任务」发布。</div>'
+        : latestState.tasks.map((t) => {
+          const taskUploads = (latestState.uploads || []).filter((u) => Number(u.task_id) === Number(t.id));
+          return `
+          <div class="task-item">
+            <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+              <strong>#${t.id} ${escapeHtml(t.title)}</strong>
+              <span class="badge status-${escapeHtml(t.status)}">${escapeHtml(t.status)}</span>
+            </div>
+            <div class="hint" style="margin-bottom:6px;">${escapeHtml(maskRevokedAttachmentRefs(t.description))}</div>
+            <div class="hint">
+              优先级: ${escapeHtml(t.priority)} | 负责: ${escapeHtml(t.assignee || '抢单池')} | 互评: ${escapeHtml(t.reviewer || '未指定')}${t.pipeline_template ? ` | 流水线: ${escapeHtml(t.pipeline_template)}` : ''}${t.active_writer ? ` | 🔒 写锁: ${escapeHtml(t.active_writer)}` : ''}
+            </div>
+            ${Array.isArray(t.stage_plan) && t.stage_plan.length > 0 ? `
+              <div class="hint" style="margin-top:3px;">
+                阶段流: ${t.stage_plan.map((st) => st === t.status ? `<strong style="color:var(--accent);">[${escapeHtml(st)}]</strong>` : escapeHtml(st)).join(' → ')}
+              </div>
+            ` : ''}
+            ${taskUploads.length > 0 ? `
+              <div class="row" style="margin-top:6px; gap:6px; flex-wrap:wrap;">
+                ${taskUploads.map((u) => `
+                  <span class="badge" style="display:inline-flex; align-items:center; gap:4px;">
+                    <span>${u.revoked_at ? '🚫' : '📎'} ${escapeHtml(u.original_name)} (v${Number(u.version) || 1})</span>
+                    ${u.revoked_at
+                      ? `<button type="button" class="reply-btn" onclick="restoreUpload('${escapeHtml(u.id)}', ${t.id})">恢复</button>`
+                      : `<button type="button" class="reply-btn" onclick="openUploadPreview('${escapeHtml(u.id)}', ${t.id})">查看</button><button type="button" class="reply-btn" onclick="revokeUpload('${escapeHtml(u.id)}', 'unbind')">移出任务</button>`}
+                  </span>
+                `).join('')}
+              </div>
+            ` : ''}
+            ${Array.isArray(t.artifacts) && t.artifacts.length > 0 ? `
+              <div class="row" style="margin-top:6px; gap:6px;">
+                ${t.artifacts.map((a) => `<button class="reply-btn" onclick="previewTaskArtifact(${t.id}, '${escapeHtml(a.name).replace(/'/g, '&#39;')}')">📄 ${escapeHtml(a.name)}</button>`).join('')}
+              </div>
+            ` : ''}
+            ${t.result_summary ? `<div class="hint" style="color:var(--green); margin-top:4px;">交付: ${escapeHtml(t.result_summary)}</div>` : ''}
+            ${t.review_comment ? `<div class="hint" style="color:var(--yellow); margin-top:4px;">互评: ${escapeHtml(t.review_comment)}</div>` : ''}
+            <div class="row" style="margin-top:6px;">
+              <button class="secondary" onclick="copyMainBrainHandover('task', ${t.id})">📋 交给主脑</button>
+              ${['claimed', 'changes_requested'].includes(t.status) ? `<button class="secondary" onclick="updateTask(${t.id}, 'submit_for_review')">提交互评</button>` : ''}
+              ${t.status !== 'done' ? `<button class="secondary" onclick="updateTask(${t.id}, 'complete')">标记完结</button>` : ''}
+            </div>
+          </div>
+        `;
+        }).join('');
+    }
+
+    let selectedGrantLevel = 'L2';
+    let selectedGrantTtlMs = 900000;
+
+    function selectGrantLevel(level) {
+      selectedGrantLevel = level;
+      document.querySelectorAll('#grantLevelGrid .level-opt').forEach((el) => {
+        el.classList.toggle('active', el.dataset.level === level);
+      });
+      updateGrantModeHint();
+    }
+
+    function selectGrantTtl(ttlMs) {
+      selectedGrantTtlMs = ttlMs;
+      document.querySelectorAll('#grantTtlChips .ttl-chip').forEach((el) => {
+        el.classList.toggle('active', Number(el.dataset.ttl) === ttlMs);
+      });
+    }
+
+    function updateGrantModeHint() {
+      const sel = document.getElementById('grantAgentSelect');
+      const modeSel = document.getElementById('grantExecutionMode');
+      const hintEl = document.getElementById('grantAgentLockHint');
+      const btn = document.getElementById('grantSubmitBtn');
+      const roster = latestState.kernel?.adapterRoster || [];
+      const item = roster.find((r) => r.agentId === sel?.value);
+      const execMode = modeSel?.value || 'native';
+
+      if (item?.osIsolationLocked && execMode === 'native') {
+        hintEl.style.color = 'var(--yellow)';
+        hintEl.textContent = `⚠️ ${item.displayName || item.agentId} 原生直写因 Windows 沙箱红线锁定 L0；请将执行模式切为「FileProxy 受控补丁代理」即可授予 L1/L2 改文件。`;
+        hintEl.style.display = 'block';
+        btn.disabled = selectedGrantLevel !== 'L0';
+      } else if (execMode === 'file_proxy') {
+        hintEl.style.color = selectedGrantLevel === 'L3' ? 'var(--red)' : 'var(--accent)';
+        hintEl.textContent =
+          selectedGrantLevel === 'L3'
+            ? '🚫 FileProxy 代理模式最高支持 L2（结构化文件读写+写前快照），不支持 L3 本地命令执行。'
+            : `🛡️ 已启用 FileProxy 受控补丁代理：${item?.displayName || sel?.value} 不直接触碰磁盘，由服务端校验 L2 票据与白名单目录并自动留快照后代为落盘。`;
+        hintEl.style.display = 'block';
+        btn.disabled = selectedGrantLevel === 'L3';
+      } else {
+        hintEl.style.display = 'none';
+        btn.disabled = false;
+      }
+    }
+
+    function onGrantAgentChange() {
+      const sel = document.getElementById('grantAgentSelect');
+      const modeSel = document.getElementById('grantExecutionMode');
+      const roster = latestState.kernel?.adapterRoster || [];
+      const item = roster.find((r) => r.agentId === sel?.value);
+      if (modeSel) {
+        if (item?.osIsolationLocked || item?.agentId === 'dafeiyu') {
+          modeSel.value = 'file_proxy';
+        } else {
+          modeSel.value = 'native';
+        }
+      }
+      if (selectedGrantLevel === 'L0' && modeSel?.value === 'file_proxy') {
+        selectedGrantLevel = 'L2';
+        document.querySelectorAll('#grantLevelGrid .level-opt').forEach((el) => {
+          el.classList.toggle('active', el.dataset.level === 'L2');
+        });
+      }
+      updateGrantModeHint();
+    }
+
+    function openAuthCenter(preselectAgent = '') {
+      const roster = latestState.kernel?.adapterRoster || [];
+      const sel = document.getElementById('grantAgentSelect');
+      if (sel) {
+        const currentVal = preselectAgent || sel.value || (roster.find((r) => !r.osIsolationLocked)?.agentId || roster[0]?.agentId || 'hakimi');
+        sel.innerHTML = roster.map((r) => {
+          const tag = r.osIsolationLocked ? ' [Windows锁定L0]' : (r.online ? ' [在线]' : ' [待值守]');
+          return `<option value="${escapeHtml(r.agentId)}">${escapeHtml(r.displayName || r.agentId)}${tag}</option>`;
+        }).join('');
+        if ([...sel.options].some((o) => o.value === currentVal)) {
+          sel.value = currentVal;
+        }
+      }
+      const taskSel = document.getElementById('grantTaskSelect');
+      if (taskSel) {
+        const prevTask = taskSel.value || 'default';
+        const openTasks = (latestState.tasks || []).filter((t) => t.status !== 'done');
+        taskSel.innerHTML = [
+          '<option value="default">全局会话（断线按安全策略回收）</option>',
+          ...openTasks.map((t) => `<option value="${Number(t.id)}">#${Number(t.id)} ${escapeHtml(t.title)}（断线保留未过期票据 / 完结自动吊销）</option>`),
+        ].join('');
+        if ([...taskSel.options].some((o) => o.value === prevTask)) {
+          taskSel.value = prevTask;
+        }
+      }
+      onGrantAgentChange();
+      renderAuthCenterModal();
+      document.getElementById('authCenterModal').style.display = 'flex';
+    }
+
+    function closeAuthCenter() {
+      document.getElementById('authCenterModal').style.display = 'none';
+    }
+
+    function renderAuthCenterModal() {
+      const kernel = latestState.kernel || {};
+      const grants = kernel.grants || [];
+      const pendingApprovals = (kernel.approvals || []).filter((a) => a.status === 'pending');
+      const proposals = kernel.blackboard?.pending_proposals || [];
+      const conflicts = kernel.blackboard?.conflict_queue || [];
+      const unverified = kernel.chatHistory?.unverified_outputs || [];
+
+      document.getElementById('activeGrantsCount').textContent = `${grants.length} 条`;
+      document.getElementById('authActiveGrantsList').innerHTML = grants.length
+        ? grants.map((g) => {
+            const ttlSec = Math.max(0, Math.round((new Date(g.expires_at).getTime() - Date.now()) / 1000));
+            const dirs = (g.allowed_paths || []).map((p) => p.split(/[\\/]/).filter(Boolean).pop() || p).join(', ');
+            return `
+              <div class="auth-item">
+                <div class="row" style="justify-content:space-between;">
+                  <strong>${escapeHtml(AGENT_MAP[g.agent_id] || g.agent_id)} · <span class="perm-badge perm-${escapeHtml(g.level)}">${escapeHtml(g.level)}</span></strong>
+                  <div class="row" style="gap:6px;">
+                    <span class="hint">剩余 ${ttlSec}s</span>
+                    <button class="reply-btn" onclick="revokeAgentToL0('${escapeHtml(g.agent_id)}')">降回L0</button>
+                  </div>
+                </div>
+                <div class="hint">允许目录: ${escapeHtml(dirs || '默认')} | 作用域: ${g.task_bound ? `任务 #${escapeHtml(String(g.task_id))} (票据)` : '全局会话'} | 模式: ${g.execution_mode === 'file_proxy' ? 'FileProxy代理' : '原生'} | grant=${escapeHtml((g.grant_id || '').slice(0, 14))}…</div>
+              </div>
+            `;
+          }).join('')
+        : '<div class="hint">当前全员均处于默认 L0 纯文本提案状态。</div>';
+
+      document.getElementById('pendingApprovalsCount').textContent = `${pendingApprovals.length} 条`;
+      document.getElementById('authPendingApprovalsList').innerHTML = pendingApprovals.length
+        ? pendingApprovals.map((a) => `
+            <div class="auth-item">
+              <div class="row" style="justify-content:space-between;">
+                <strong>[${escapeHtml(a.agent_id)}] ${escapeHtml(a.action_type)}</strong>
+                <span class="hint">digest=${escapeHtml((a.action_digest || '').slice(0, 12))}</span>
+              </div>
+              <div class="hint">${escapeHtml(a.command || '')} ${escapeHtml((a.args || []).join(' '))} ${escapeHtml(a.target_path || '')}</div>
+              <div class="row" style="justify-content:flex-end;">
+                <button onclick="decideApproval('${escapeHtml(a.approval_id)}','approve','once')">✅ 单次放行</button>
+                <button class="primary-blue" onclick="decideApproval('${escapeHtml(a.approval_id)}','approve','timed')">⏱️ 限时放行(1m)</button>
+                <button class="stop-btn" onclick="decideApproval('${escapeHtml(a.approval_id)}','reject')">❌ 拒绝</button>
+              </div>
+            </div>
+          `).join('')
+        : '<div class="hint">暂无挂起的高危动作审批。</div>';
+
+      const reviewCount = proposals.length + conflicts.length + unverified.length;
+      document.getElementById('pendingReviewsCount').textContent = `${reviewCount} 条`;
+      const reviewHtml = [
+        ...proposals.map((p) => `
+          <div class="auth-item">
+            <div class="row" style="justify-content:space-between;">
+              <strong>📌 白板提案 [${escapeHtml(p.agent_id)}]</strong>
+              <div class="row" style="gap:6px;">
+                <button onclick="decideBlackboard('proposal','${escapeHtml(p.id)}','promote')">升格约束</button>
+                <button class="secondary" onclick="decideBlackboard('proposal','${escapeHtml(p.id)}','reject')">驳回</button>
+              </div>
+            </div>
+            <div class="hint">${escapeHtml(p.text)}</div>
+          </div>
+        `),
+        ...conflicts.map((c) => `
+          <div class="auth-item">
+            <div class="row" style="justify-content:space-between;">
+              <strong>⚡ 白板版本冲突 [${escapeHtml(c.agent_id)}]</strong>
+              <div class="row" style="gap:6px;">
+                <button onclick="decideBlackboard('conflict','${escapeHtml(c.id)}','apply')">覆盖采纳</button>
+                <button class="secondary" onclick="decideBlackboard('conflict','${escapeHtml(c.id)}','discard')">丢弃</button>
+              </div>
+            </div>
+            <div class="hint">预期 v${escapeHtml(c.expected_version)} / 实际 v${escapeHtml(c.actual_version)}</div>
+          </div>
+        `),
+        ...unverified.map((u) => `
+          <div class="auth-item">
+            <div class="row" style="justify-content:space-between;">
+              <strong>🚫 未验证输出 [${escapeHtml(u.agent_id)}] (${escapeHtml(u.error_code)})</strong>
+              <div class="row" style="gap:6px;">
+                <button class="secondary" onclick="resolveUnverified('${escapeHtml(u.id)}','confirm')">手动确认发布</button>
+                <button class="secondary" onclick="resolveUnverified('${escapeHtml(u.id)}','discard')">丢弃</button>
+              </div>
+            </div>
+            <div class="hint">${escapeHtml((u.raw_content || '').slice(0, 160))}</div>
+          </div>
+        `),
+      ].join('');
+      document.getElementById('authPendingReviewsList').innerHTML = reviewHtml || '<div class="hint">暂无待裁决白板提案或隔离输出。</div>';
+
+      const cb = kernel.circuitBreaker || {};
+      const cbTask = cb.task || {};
+      const cbLimits = cb.limits || {};
+      const breakerEl = document.getElementById('authBreakerSummary');
+      if (breakerEl) {
+        const stopTxt = cb.emergencyStopped
+          ? `<span style="color:var(--red); font-weight:700;">已激活全局急停 (${escapeHtml(cb.emergencyReason || '/stop')})</span>`
+          : `<span style="color:var(--green); font-weight:600;">正常放行中</span>`;
+        breakerEl.innerHTML = `状态：${stopTxt} · 本回合调用：${cbTask.calls ?? 0} / ${cbLimits.maxCallsPerTask ?? 20} · Token：${cbTask.totalTokens ?? 0} / ${cbLimits.maxTotalTokens ?? 200000}`;
+      }
+    }
+
+    async function submitUiGrant() {
+      const agentId = document.getElementById('grantAgentSelect').value;
+      const taskId = document.getElementById('grantTaskSelect')?.value || 'default';
+      const executionMode = document.getElementById('grantExecutionMode')?.value || 'native';
+      const wsRoot = (latestState.kernel?.workspaceRoot || '').replace(/[\\/]+$/, '');
+      const selectedDirs = Array.from(document.querySelectorAll('#grantDirChips input:checked')).map((el) => el.value);
+      const customRaw = document.getElementById('grantCustomPath').value.trim();
+      const extraDirs = customRaw ? customRaw.split(',').map((s) => s.trim()).filter(Boolean) : [];
+      const allRel = [...new Set([...selectedDirs, ...extraDirs])];
+      if (selectedGrantLevel !== 'L0' && allRel.length === 0) {
+        showToast('请至少勾选一个允许访问的目录！');
+        return;
+      }
+      const sep = wsRoot.includes('\\') ? '\\' : '/';
+      const allowedPaths = allRel.map((d) => (/^[a-zA-Z]:[\\/]|^\//.test(d) || !wsRoot ? d : `${wsRoot}${sep}${d}`));
+      const autoWake = document.getElementById('grantAutoWake').checked;
+      const btn = document.getElementById('grantSubmitBtn');
+      btn.disabled = true;
+      try {
+        const res = await fetch('/api/grant', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            agentId,
+            taskId,
+            executionMode,
+            level: selectedGrantLevel,
+            allowedPaths,
+            ttlMs: selectedGrantTtlMs,
+            autoWake,
+            notifyChat: true,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          showToast('授权失败: ' + (data.error || `HTTP ${res.status}`));
+          return;
+        }
+        showToast(`已授予 ${agentId} ${selectedGrantLevel} 权限${autoWake ? '并已唤醒开工' : ''}`);
+        closeAuthCenter();
+        fetchState();
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    async function resetCircuitBreaker() {
+      const res = await fetch('/api/circuit-breaker/reset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast('复位失败: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
+      showToast('已解除急停并复位熔断计数');
+      fetchState();
+    }
+
+    async function revokeAllToL0() {
+      const res = await fetch('/api/revoke', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ agentId: 'all', notifyChat: true }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast('撤权失败: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
+      showToast('已收回全员权限，恢复 L0 纯文本模式');
+      fetchState();
+    }
+
+    async function revokeAgentToL0(agentId) {
+      const res = await fetch('/api/revoke', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ agentId, notifyChat: true }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast('撤权失败: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
+      showToast(`已收回 ${agentId} 权限并降回 L0`);
+      fetchState();
+    }
+    async function decideApproval(approvalId, decision, mode = 'once') {
+      const res = await fetch('/api/approval/decide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ approvalId, decision, mode }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast('审批处理失败: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
+      showToast(`审批已处理: ${decision}`);
+      fetchState();
+    }
+    async function decideBlackboard(kind, id, action) {
+      const res = await fetch('/api/blackboard/decide', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind, id, action }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast('白板裁决失败: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
+      showToast('白板裁决已更新');
+      fetchState();
+    }
+    async function pinMessageToBlackboard(messageId) {
+      const res = await fetch('/api/blackboard/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ messageId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) return showToast('Pin 失败: ' + (data.error || `HTTP ${res.status}`));
+      showToast(data.alreadyPinned ? '该消息已在黑板置顶' : '已 Pin 到共享黑板 📌');
+      fetchState();
+    }
+    async function pinCustomCard() {
+      const text = window.prompt('输入要置顶到共享任务黑板的约束或结论（最多 280 字）：');
+      if (!text || !text.trim()) return;
+      const res = await fetch('/api/blackboard/pin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: text.trim() }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) return showToast('新增 Pin 失败: ' + (data.error || `HTTP ${res.status}`));
+      showToast('已钉选到共享黑板 📌');
+      fetchState();
+    }
+    async function unpinBlackboardCard(pinId) {
+      const res = await fetch('/api/blackboard/unpin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pinId }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) return showToast('取消 Pin 失败: ' + (data.error || `HTTP ${res.status}`));
+      showToast('已移除置顶卡片');
+      fetchState();
+    }
+    async function resolveUnverified(id, action) {
+      const res = await fetch('/api/unverified/resolve', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, action }) });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.ok) {
+        showToast('操作失败: ' + (data.error || `HTTP ${res.status}`));
+        return;
+      }
+      showToast(action === 'confirm' ? '已手动确认发布' : '已丢弃未验证输出');
+      fetchState();
+    }
+
+    function quickMention(tag) {
+      const box = document.getElementById('postContent');
+      box.value = (box.value ? box.value + ' ' : '') + tag;
+      box.focus();
+    }
+
+    const ROUTE_LABELS = {
+      hakimi: '🐱 哈基米',
+      all: '📢 全员',
+      dafeiyu: '🐟 大肥鱼',
+      codex: '🤖 Codex',
+    };
+
+    function updateComposerPlaceholder() {
+      const sender = document.getElementById('postSender').value;
+      const chatMode = document.getElementById('chatMode').value;
+      const routeEl = document.getElementById('defaultRoute');
+      const route = routeEl.value;
+      routeEl.style.display = chatMode === 'autonomous' ? 'none' : 'inline-block';
+
+      const box = document.getElementById('postContent');
+      if (sender !== 'boss') {
+        box.placeholder = '以当前所选成员身份发言（不会自动触发其他成员唤醒），Ctrl+Enter 发送...';
+        return;
+      }
+      if (chatMode === 'autonomous') {
+        box.placeholder = '自由群聊接龙（支持 /grant /revoke /approve /reject /review /r /stop 与 @成员），Ctrl+Enter 发送...';
+        return;
+      }
+      if (route === 'none') {
+        box.placeholder = '输入消息...（当前为仅记录模式，只有写了 @xxx 才会唤醒），Ctrl+Enter 发送...';
+        return;
+      }
+      const label = ROUTE_LABELS[route] || '🐱 哈基米';
+      box.placeholder = `输入消息...（未 @ 时默认由 ${label} 回复；也可直接 @哈基米 / @codex / @全体），Ctrl+Enter 发送...`;
+    }
+
+    function initDefaultRoute() {
+      const modeEl = document.getElementById('chatMode');
+      const el = document.getElementById('defaultRoute');
+      try {
+        const savedMode = localStorage.getItem('warroom_chat_mode');
+        if (savedMode && Array.from(modeEl.options).some((o) => o.value === savedMode)) {
+          modeEl.value = savedMode;
+        }
+        const saved = localStorage.getItem('warroom_default_route');
+        if (saved && Array.from(el.options).some((o) => o.value === saved)) {
+          el.value = saved;
+        }
+      } catch {}
+      updateComposerPlaceholder();
+    }
+
+    function onChatModeChange() {
+      const chatMode = document.getElementById('chatMode').value;
+      try {
+        localStorage.setItem('warroom_chat_mode', chatMode);
+      } catch {}
+      updateComposerPlaceholder();
+    }
+
+    function onDefaultRouteChange() {
+      const route = document.getElementById('defaultRoute').value;
+      try {
+        localStorage.setItem('warroom_default_route', route);
+      } catch {}
+      updateComposerPlaceholder();
+    }
+
+    function replyToAgent(agentId) {
+      if (!['hakimi', 'dafeiyu', 'codex'].includes(agentId)) return;
+      const box = document.getElementById('postContent');
+      const prefix = `@${agentId} `;
+      const cur = box.value.trimStart();
+      if (!cur.toLowerCase().startsWith(prefix.toLowerCase())) {
+        box.value = cur ? `${prefix}${cur}` : prefix;
+      }
+      box.focus();
+    }
+
+    async function retryFailedMessage(messageId, btnEl) {
+      if (retryingMsgIds.has(messageId)) return;
+      retryingMsgIds.add(messageId);
+      if (btnEl) {
+        btnEl.disabled = true;
+        btnEl.textContent = '⏳ 重试中...';
+      }
+      try {
+        const res = await fetch('/api/message/retry', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messageId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (res.status === 409) {
+          showToast(data.error || '正在重试中，请勿重复点击');
+        } else if (!res.ok || !data.ok) {
+          showToast('重试失败: ' + (data.error || `HTTP ${res.status}`));
+        } else {
+          showToast(`已重新唤醒 ${data.target}，请看实时状态`);
+        }
+      } catch (e) {
+        showToast('重试请求异常: ' + e.message);
+      } finally {
+        setTimeout(() => {
+          retryingMsgIds.delete(messageId);
+          renderAll();
+        }, 1500);
+      }
+    }
+
+    async function copyMainBrainHandover(kind, id) {
+      let text = '';
+      if (kind === 'task') {
+        const t = (latestState.tasks || []).find((x) => Number(x.id) === Number(id));
+        if (!t) return;
+        text = [
+          `请哈基米主脑通过 agent-warroom MCP 接手处理人机工作室任务 #${t.id}【${t.title}】：`,
+          `- 当前状态：${t.status} | 负责人：${t.assignee || '未指定'} | 互评：${t.reviewer || '未指定'}`,
+          `- 任务要求：${t.description}`,
+          `- 建议步骤：先调用 warroom_read 读取最新讨论，再在本地完成代码/文档落地与验证，最后用 warroom_post 回帖同步结论。`,
+        ].join('\n');
+      } else {
+        const m = (latestState.messages || []).find((x) => Number(x.id) === Number(id));
+        if (!m) return;
+        text = [
+          `请哈基米主脑通过 agent-warroom MCP 查看人机工作室消息 #${m.id}（来自 ${m.sender}，频道 #${m.topic}）并协助处理：`,
+          `> ${String(m.content || '').slice(0, 600)}`,
+          `请先调用 warroom_read(since_id=${Math.max(0, Number(m.id) - 5)}) 了解上下文，再执行本地落地或审查并回帖。`,
+        ].join('\n');
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('已复制主脑交接指令，切回 Antigravity 粘贴即可！');
+      } catch {
+        showToast('复制失败，请检查浏览器剪贴板权限');
+      }
+    }
+
+    async function stopCurrentTurn() {
+      try {
+        await fetch('/api/chat/stop', { method: 'POST' });
+        showToast('已停止本轮群聊队列');
+      } catch (e) {
+        showToast('停止失败: ' + e.message);
+      }
+    }
+
+    async function revokeUpload(id, mode = 'revoke') {
+      try {
+        const res = await fetch('/api/upload/revoke', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, mode }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) return showToast('取消共享失败: ' + (data.error || `HTTP ${res.status}`));
+        showToast(mode === 'unbind' ? '已移出任务并停止后续内联投递' : '已取消共享，后续轮次停止内联');
+        fetchState();
+      } catch (e) {
+        showToast('取消共享异常: ' + e.message);
+      }
+    }
+
+    async function restoreUpload(id, taskId = null) {
+      try {
+        const res = await fetch('/api/upload/restore', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id, taskId }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) return showToast('恢复共享失败: ' + (data.error || `HTTP ${res.status}`));
+        showToast(`已恢复共享（v${data.version}）`);
+        fetchState();
+      } catch (e) {
+        showToast('恢复共享异常: ' + e.message);
+      }
+    }
+
+    async function openUploadPreview(id, taskId = null) {
+      try {
+        const qs = new URLSearchParams({ id, offset: '0', limit: '4000' });
+        if (taskId) qs.set('taskId', String(taskId));
+        const res = await fetch(`/api/upload/chunk?${qs.toString()}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          if (data.errorCode === 'NON_TEXT_ATTACHMENT') {
+            window.open(`/api/upload/file?id=${encodeURIComponent(id)}${taskId ? `&taskId=${encodeURIComponent(taskId)}` : ''}`, '_blank', 'noopener');
+            return;
+          }
+          return showToast('读取附件失败: ' + (data.error || `HTTP ${res.status}`));
+        }
+        lastExportData = { filename: data.originalName, markdown: data.content };
+        document.getElementById('exportPathHint').textContent =
+          `附件 ${data.originalName}（v${data.version} · ${data.totalChars} 字符 / ${data.totalBytes} 字节${data.hasMore ? ' · 已显示前 4000 字符' : ''}）`;
+        document.getElementById('exportPreview').value = data.content || '';
+        document.getElementById('exportModal').style.display = 'flex';
+      } catch (e) {
+        showToast('预览附件异常: ' + e.message);
+      }
+    }
+
+    async function handleFileUpload(inputEl, target) {
+      const file = inputEl?.files?.[0];
+      if (!file) return;
+      if (file.size > 10 * 1024 * 1024) {
+        inputEl.value = '';
+        return showToast('文件超过 10MB 限制，请压缩或拆分后再传');
+      }
+      const btn = document.getElementById(target === 'task' ? 'taskUploadBtn' : 'chatUploadBtn');
+      const prevText = btn ? btn.textContent : '';
+      if (btn) {
+        btn.disabled = true;
+        btn.textContent = '⏳ 上传中...';
+      }
+      try {
+        const dataBase64 = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ''));
+          reader.onerror = () => reject(new Error('读取本地文件失败'));
+          reader.readAsDataURL(file);
+        });
+        const res = await fetch('/api/upload', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            filename: file.name,
+            mimeType: file.type || 'application/octet-stream',
+            dataBase64,
+          }),
+        });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          return showToast('上传失败: ' + (data.error || `HTTP ${res.status}`));
+        }
+        const targetBox = document.getElementById(target === 'task' ? 'taskDesc' : 'postContent');
+        const line = `📎 附件「${data.originalName}」(${Math.max(1, Math.round(data.sizeBytes / 1024))}KB) -> ${data.relativePath}`;
+        if (targetBox) {
+          targetBox.value = targetBox.value.trim() ? `${targetBox.value.trimEnd()}\n${line}` : line;
+          targetBox.focus();
+        }
+        showToast(`已上传至 ${data.relativePath}`);
+      } catch (e) {
+        showToast('上传异常: ' + e.message);
+      } finally {
+        inputEl.value = '';
+        if (btn) {
+          btn.disabled = false;
+          btn.textContent = prevText || '📎 上传文件';
+        }
+      }
+    }
+
+    async function sendMessage() {
+      const content = document.getElementById('postContent').value.trim();
+      if (!content) return;
+      const sender = document.getElementById('postSender').value;
+      const topic = document.getElementById('postTopic').value.trim() || 'general';
+      const chatMode = document.getElementById('chatMode').value || 'group';
+      const defaultRoute = document.getElementById('defaultRoute').value || 'hakimi';
+      const taskId = document.getElementById('postTaskId')?.value || 'default';
+      document.getElementById('postContent').value = '';
+      const res = await fetch('/api/post', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender, topic, content, chatMode, defaultRoute, taskId }),
+      });
+      const data = await res.json();
+      if (data.triggeredJobs && data.triggeredJobs.length > 0) {
+        showToast('已发出并安排发言: ' + data.triggeredJobs.map((j) => j.target).join(' → '));
+      } else if (!data.orchestrated) {
+        showToast('消息已记录（当前未唤醒任何成员）');
+      }
+    }
+
+    function toggleTaskForm() {
+      const el = document.getElementById('taskForm');
+      el.style.display = el.style.display === 'none' ? 'block' : 'none';
+    }
+
+    async function createTask() {
+      const title = document.getElementById('taskTitle').value.trim();
+      const description = document.getElementById('taskDesc').value.trim();
+      if (!title || !description) return showToast('请填写任务标题和描述');
+      const res = await fetch('/api/task/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sender: 'boss',
+          title,
+          description,
+          priority: document.getElementById('taskPriority').value,
+          assignee: document.getElementById('taskAssignee').value,
+          reviewer: document.getElementById('taskReviewer').value,
+          pipeline_template: document.getElementById('taskPipeline')?.value || 'standard',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      document.getElementById('taskTitle').value = '';
+      document.getElementById('taskDesc').value = '';
+      toggleTaskForm();
+      if (data.triggeredJobs && data.triggeredJobs.length > 0) {
+        showToast('任务已发布并自动唤醒: ' + data.triggeredJobs.map((j) => j.target).join(', '));
+      } else {
+        showToast('任务已发布');
+      }
+    }
+
+    async function previewTaskArtifact(taskId, name) {
+      try {
+        const res = await fetch(`/api/task/artifact?taskId=${encodeURIComponent(taskId)}&name=${encodeURIComponent(name)}`);
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data.ok) {
+          return showToast('读取产物失败: ' + (data.error || `HTTP ${res.status}`));
+        }
+        const stripped = String(data.content || '').replace(/^\d+:\s?/gm, '');
+        lastExportData = { filename: name, markdown: stripped };
+        document.getElementById('exportPathHint').textContent =
+          `任务 #${taskId} 产物：${data.path}（第 ${data.startLine}-${data.endLine} 行，共 ${data.totalLines} 行）`;
+        document.getElementById('exportPreview').value = stripped;
+        document.getElementById('exportModal').style.display = 'flex';
+      } catch (e) {
+        showToast('读取产物异常: ' + e.message);
+      }
+    }
+
+    async function updateTask(taskId, action) {
+      await fetch('/api/task/update', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender: 'boss', task_id: taskId, action }),
+      });
+    }
+
+    async function summonAgent(target) {
+      const box = document.getElementById('postContent');
+      const prompt = box.value.trim() || '请汇报一下当前状态，看看有没有需要你处理的新消息或任务单！';
+      box.value = '';
+      try {
+        const res = await fetch('/api/summon', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sender: 'boss', target_agent: target, prompt }),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          showToast(`已派发后台唤醒 ${target}，请看消息流实时状态`);
+        } else {
+          showToast('唤醒失败: ' + (data.error || '未知错误'));
+        }
+      } catch (e) {
+        showToast('呼叫失败: ' + e.message);
+      }
+    }
+
+    let remoteInfo = null;
+
+    function switchMobilePanel(panelId, button) {
+      for (const id of ['chatPanel', 'tasksPanel', 'blackboardPanel']) {
+        document.getElementById(id).classList.toggle('mobile-active', id === panelId);
+      }
+      document.querySelectorAll('.mobile-tabs button').forEach((tab) => tab.classList.toggle('active', tab === button));
+    }
+
+    async function loadRemoteInfo() {
+      const res = await fetch('/api/remote-info');
+      const data = await res.json();
+      if (!res.ok || !data.ok) throw new Error(data.error || '无法读取远端连接信息');
+      remoteInfo = data;
+      document.getElementById('remoteToken').value = data.token;
+      const links = document.getElementById('remoteLinks');
+      links.replaceChildren();
+      if (!data.lanUrls.length) {
+        links.textContent = '未检测到可用的局域网 IPv4 地址。';
+        return;
+      }
+      for (const item of data.lanUrls) {
+        const row = document.createElement('div');
+        row.className = 'remote-link';
+        row.textContent = `${item.name} · ${item.address}: ${item.urlWithToken}`;
+        links.appendChild(row);
+      }
+    }
+
+    async function openRemote() {
+      document.getElementById('remoteModal').style.display = 'flex';
+      try { await loadRemoteInfo(); }
+      catch (e) { showToast(e.message); }
+    }
+
+    function closeRemote() {
+      document.getElementById('remoteModal').style.display = 'none';
+    }
+
+    async function copyRemoteLink() {
+      const link = remoteInfo?.lanUrls?.[0]?.urlWithToken;
+      if (!link) return showToast('当前没有可复制的局域网链接');
+      try {
+        await navigator.clipboard.writeText(link);
+        showToast('远端链接已复制');
+      } catch {
+        showToast('复制失败，请长按链接手动复制');
+      }
+    }
+
+    async function rotateRemoteToken() {
+      try {
+        const res = await fetch('/api/remote-info/rotate', { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok || !data.ok) throw new Error(data.error || '口令重置失败');
+        remoteInfo = data;
+        document.getElementById('remoteToken').value = data.token;
+        await loadRemoteInfo();
+        showToast('口令已重置，旧链接已失效');
+      } catch (e) {
+        showToast(e.message);
+      }
+    }
+
+    let lastExportData = { filename: '会话整理.md', markdown: '' };
+
+    async function exportSessionSummary() {
+      const btn = document.getElementById('exportSummaryBtn');
+      const prevText = btn.textContent;
+      btn.disabled = true;
+      btn.textContent = '⏳ 整理中...';
+      try {
+        const topic = document.getElementById('topicFilter').value || '';
+        const res = await fetch('/api/export-summary', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ topic }),
+        });
+        const raw = await res.text();
+        let data = null;
+        try {
+          data = JSON.parse(raw);
+        } catch {
+          throw new Error(`公网隧道或后台服务连接异常 (HTTP ${res.status}): ${raw.slice(0, 60)}`);
+        }
+        if (!res.ok || !data.ok) throw new Error(data.error || '整理失败');
+        lastExportData = { filename: data.filename, markdown: data.markdown };
+        document.getElementById('exportPathHint').textContent =
+          `已整理 ${data.messageCount} 条消息${data.usedLlm ? '（AI 精简提炼）' : '（快速摘要）'}，并保存至：${data.relativePath}`;
+        document.getElementById('exportPreview').value = data.markdown || '';
+        document.getElementById('exportModal').style.display = 'flex';
+        showToast(`已生成 ${data.relativePath}`);
+      } catch (e) {
+        showToast('整理失败: ' + e.message);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = prevText;
+      }
+    }
+
+    function closeExportModal() {
+      document.getElementById('exportModal').style.display = 'none';
+    }
+
+    async function copyExportMarkdown() {
+      const text = document.getElementById('exportPreview').value;
+      if (!text) return;
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('已复制 Markdown 内容');
+      } catch {
+        showToast('复制失败，请手动全选复制');
+      }
+    }
+
+    function downloadExportMarkdown() {
+      const text = lastExportData.markdown || document.getElementById('exportPreview').value;
+      if (!text) return;
+      const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = lastExportData.filename || '会话整理.md';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    }
+
+    function openSettings() {
+      const s = latestState.settings || {};
+      document.getElementById('channelSummary').textContent =
+        `当前模型：🐱 哈基米=${s.hakimi?.model || 'antigravity-mcp'} | 🐟 大肥鱼=${s.dafeiyu?.model || 'deepseek-chat'} | 🤖 Codex=${s.codex?.fastEnabled ? s.codex.model : (s.codex?.cliModel || 'gpt-6-luna')}`;
+      document.getElementById('cfgProxyUrl').value = s.proxyUrl || 'http://127.0.0.1:7890';
+      document.getElementById('settingsModal').style.display = 'flex';
+    }
+
+    function closeSettings() {
+      document.getElementById('settingsModal').style.display = 'none';
+    }
+
+    async function saveSettings() {
+      const payload = {
+        proxyUrl: document.getElementById('cfgProxyUrl').value.trim(),
+      };
+      const ds = document.getElementById('cfgDeepseekKey').value.trim();
+      const oa = document.getElementById('cfgOpenaiKey').value.trim();
+      if (ds) payload.deepseekApiKey = ds;
+      if (oa) payload.openaiApiKey = oa;
+      await fetch('/api/settings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      document.getElementById('cfgDeepseekKey').value = '';
+      document.getElementById('cfgOpenaiKey').value = '';
+      closeSettings();
+      showToast('极速直连设置已保存！');
+    }
+
+    async function copyHakimiWakeHint() {
+      const hint = '打开指挥室并开启哈基米值守';
+      try {
+        await navigator.clipboard.writeText(hint);
+        showToast('已复制唤醒口令：“打开指挥室并开启哈基米值守”，发给 Antigravity 对话即可自动上线值守');
+      } catch {
+        prompt('请复制以下口令发送给 Antigravity 对话以开启哈基米值守：', hint);
+      }
+    }
+
+    async function shutdownServer() {
+      if (!confirm('确定要停止人机工作室后台面板服务吗？')) return;
+      try {
+        await fetch('/api/shutdown', { method: 'POST' });
+        showToast('后台服务已停止');
+      } catch {}
+    }
+
+    document.getElementById('postContent').addEventListener('keydown', (e) => {
+      if (e.ctrlKey && e.key === 'Enter') sendMessage();
+    });
+
+    // Smoothly tick elapsed timer when inflight tasks exist
+    setInterval(() => {
+      if ((latestState.inflight || []).length > 0) renderAll();
+    }, 500);
+
+    if (window.matchMedia('(max-width: 768px)').matches) {
+      document.getElementById('chatPanel').classList.add('mobile-active');
+    }
+    initPanelMinimize();
+    initDefaultRoute();
+    fetchState();
+    connectSse();
+    setInterval(() => {
+      if (!sseConnected) fetchState();
+    }, 15000);
+  </script>
+</body>
+</html>

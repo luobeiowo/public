@@ -1,0 +1,34 @@
+# Local runtime data, secrets, and logs (never commit!)
+data/
+memory/
+logs/
+config/permissions.json
+
+# Dependencies & build outputs
+node_modules/
+web-next/node_modules/
+web-next/dist/
+
+# Sensitive credentials & keys
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.log
+
+# Private exports, local shortcuts, and temp artifacts
+output/
+人机工作室.lnk
+*.lnk
+*.tmp
+*.tmp.*
+*.bak
+*.corrupt.*
+.DS_Store
+Thumbs.db
+
+# Python caches
+__pycache__/
+作战室体检与测试_20261221/mock_tests/__pycache__/
