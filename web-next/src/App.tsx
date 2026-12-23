@@ -17,6 +17,7 @@ import { TaskBoardPanel } from './components/TaskBoardPanel'
 import { BlackboardPanel } from './components/BlackboardPanel'
 import { AvatarBadge } from './components/AvatarBadge'
 import { EditProfileModal } from './components/EditProfileModal'
+import { OnboardingBanner } from './components/OnboardingBanner'
 
 export default function App() {
   const { state, connected, errorMsg, setErrorMsg, refreshState } = useWarroomStream()
@@ -189,8 +190,14 @@ export default function App() {
       )}
 
       {/* ================= 主内容区 ================= */}
-      <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
-        {/* 聊天页保活，切 Tab 不丢草稿 */}
+      <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
+        <OnboardingBanner
+          onboarding={state?.onboarding}
+          onOpenSettings={() => setActiveTab('settings')}
+          onRefresh={refreshState}
+        />
+        <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
+          {/* 聊天页保活，切 Tab 不丢草稿 */}
         <div className={activeTab === 'chat' ? 'flex flex-1 min-w-0 min-h-0' : 'hidden'}>
           <ChatWorkspace
             state={state}
@@ -233,9 +240,12 @@ export default function App() {
         {activeTab === 'settings' && (
           <SettingsPanel
             settings={state?.settings}
+            roster={state?.roster}
+            escapeHatch={state?.escapeHatch}
             onRefresh={refreshState}
           />
         )}
+        </div>
       </div>
 
       {/* ================= 移动端底部微信风 Tab 栏 ================= */}

@@ -146,6 +146,9 @@ export interface WarroomState {
     startedAt: number
   }>
   settings?: PublicSettings
+  roster?: RosterMember[]
+  escapeHatch?: EscapeHatchState
+  onboarding?: OnboardingState
   kernel?: {
     blackboard?: BlackboardSnapshot
     chatHistory?: {
@@ -227,4 +230,108 @@ export interface PublicSettings {
   customAgents?: CustomAgentConfig[]
   workspaceRoot?: string
   warroomRoot?: string
+}
+
+export type RosterDriver =
+  | 'antigravity'
+  | 'codex'
+  | 'deepseek'
+  | 'demo'
+  | 'openai-compat'
+  | 'generic-cli'
+  | 'failover'
+
+export type GrantLevel = 'L0' | 'L1' | 'L2' | 'L3'
+
+export interface RosterFailoverConfig {
+  primary: string
+  fallbackOrder: string[]
+}
+
+export interface RosterMember {
+  id: string
+  displayName: string
+  emoji: string
+  role: string
+  persona: string
+  aliases: string[]
+  driver: RosterDriver
+  model: string
+  baseUrl?: string
+  command?: string
+  args?: string[]
+  maxGrantLevel: GrantLevel
+  enabled: boolean
+  autoJoinAutonomous: boolean
+  autoReadInWorkMode?: boolean
+  avatarUrl?: string
+  failover?: RosterFailoverConfig
+  hasApiKey?: boolean
+}
+
+export type EscapeHatchMode = 'auto' | 'force-fallback' | 'pinned'
+
+export interface EscapeHatchConfig {
+  mode: EscapeHatchMode
+  pinnedProvider: string
+  fallbackOrder: string[]
+  cooldownMs: number
+  updatedAt: string | null
+}
+
+export interface EscapeHatchProviderHealth {
+  type: string
+  ok: boolean
+  agentId?: string
+  mode?: string
+  model?: string
+  binaryPath?: string
+  onlineSessions?: number
+  error?: string
+  errorCode?: string
+}
+
+export interface EscapeHatchState {
+  mode: EscapeHatchMode
+  pinnedProvider: string | null
+  fallbackOrder: string[]
+  cooldownMs: number
+  activeProvider: string | null
+  fallbackActive: boolean
+  inCooldown: boolean
+  cooldownRemainingMs: number
+  lastPrimaryError: string | null
+  availableProviders: string[]
+  updatedAt: string | null
+}
+
+export interface EscapeHatchHealth {
+  ok: boolean
+  agentId: string
+  mode: string
+  routingMode: EscapeHatchMode
+  pinnedProvider: string | null
+  activeProvider: string | null
+  fallbackActive: boolean
+  inCooldown: boolean
+  cooldownRemainingMs: number
+  lastPrimaryError: string | null
+  onlineSessions: number
+  primary: EscapeHatchProviderHealth
+  fallbacks: EscapeHatchProviderHealth[]
+}
+
+export interface EscapeHatchApiResponse {
+  ok: boolean
+  config: EscapeHatchConfig
+  status: EscapeHatchState
+  health: EscapeHatchHealth | null
+}
+
+export interface OnboardingState {
+  needsSetup: boolean
+  hasSecretsFile: boolean
+  hasAnyApiKey: boolean
+  hasRoster: boolean
+  demoMode: boolean
 }

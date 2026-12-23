@@ -38,12 +38,53 @@ function defaultExecRunner(file, args, { timeoutMs = 5000 } = {}) {
   });
 }
 
+function collectDescendantsBfs(rootPid, pairs) {
+  const childrenMap = new Map();
+  for (const [p, c] of pairs) {
+    if (!Number.isInteger(p) || !Number.isInteger(c) || p < 0 || c <= 0) continue;
+    if (!childrenMap.has(p)) childrenMap.set(p, []);
+    childrenMap.get(p).push(c);
+  }
+  const descendants = [];
+  const visited = new Set([rootPid]);
+  const queue = [rootPid];
+  while (queue.length > 0) {
+    const cur = queue.shift();
+    for (const child of childrenMap.get(cur) || []) {
+      if (!visited.has(child)) {
+        visited.add(child);
+        descendants.push(child);
+        queue.push(child);
+      }
+    }
+  }
+  return descendants;
+}
+
 /**
- * Snapshot descendant PIDs of rootPid on Windows via Win32_Process BFS.
+ * Snapshot descendant PIDs of rootPid via Win32_Process BFS (Windows) or ps BFS (POSIX).
  */
 export async function listDescendantPids(rootPid, { timeoutMs = 3000, execRunner = defaultExecRunner, platform = process.platform } = {}) {
   const num = Number(rootPid);
-  if (!Number.isInteger(num) || num <= 0 || platform !== 'win32') return [];
+  if (!Number.isInteger(num) || num <= 0) return [];
+
+  if (platform !== 'win32') {
+    const res = await execRunner('ps', ['-eo', 'pid=,ppid='], { timeoutMs });
+    if (res.exitCode !== 0 || !res.stdout) return [];
+    const pairs = [];
+    for (const rawLine of String(res.stdout).split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const parts = line.split(/\s+/);
+      if (parts.length < 2) continue;
+      const c = Number(parts[0]);
+      const p = Number(parts[1]);
+      if (Number.isInteger(p) && Number.isInteger(c) && p >= 0 && c > 0) {
+        pairs.push([p, c]);
+      }
+    }
+    return collectDescendantsBfs(num, pairs);
+  }
 
   const psScript =
     'Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId | ConvertTo-Json -Compress';
@@ -53,43 +94,26 @@ export async function listDescendantPids(rootPid, { timeoutMs = 3000, execRunner
   try {
     const parsed = JSON.parse(res.stdout);
     const list = Array.isArray(parsed) ? parsed : [parsed];
-    const childrenMap = new Map();
-    for (const row of list) {
-      const p = Number(row?.ParentProcessId);
-      const c = Number(row?.ProcessId);
-      if (!Number.isInteger(p) || !Number.isInteger(c)) continue;
-      if (!childrenMap.has(p)) childrenMap.set(p, []);
-      childrenMap.get(p).push(c);
-    }
-    const descendants = [];
-    const visited = new Set([num]);
-    const queue = [num];
-    while (queue.length > 0) {
-      const cur = queue.shift();
-      for (const child of childrenMap.get(cur) || []) {
-        if (!visited.has(child)) {
-          visited.add(child);
-          descendants.push(child);
-          queue.push(child);
-        }
-      }
-    }
-    return descendants;
+    const pairs = list.map((row) => [Number(row?.ParentProcessId), Number(row?.ProcessId)]);
+    return collectDescendantsBfs(num, pairs);
   } catch {
     return [];
   }
 }
 
 /**
- * Force-kill a process tree (taskkill /PID <pid> /T /F on Windows) and verify termination via OS probe.
+ * Kill a process tree (taskkill /PID <pid> /T /F on Windows; SIGTERM -> grace -> SIGKILL group/tree on POSIX)
+ * and verify termination via OS probe.
  */
 export async function killProcessTree(pid, options = {}) {
   const {
     execRunner = defaultExecRunner,
     processProbe = isPidAlive,
     listDescendantsFn = listDescendantPids,
+    killFn = (targetPid, signal) => process.kill(targetPid, signal),
     platform = process.platform,
     timeoutMs = 5000,
+    graceMs = 150,
     verifyDelayMs = 120,
     verifyRetries = 5,
   } = options;
@@ -133,7 +157,7 @@ export async function killProcessTree(pid, options = {}) {
   }
 
   const descendantPids = await listDescendantsFn(num, { timeoutMs: Math.min(timeoutMs, 3000), execRunner, platform });
-  const trackedPids = [num, ...descendantPids];
+  const trackedPids = Array.from(new Set([num, ...descendantPids]));
 
   let command = '';
   let execRes = { exitCode: 0, stdout: '', stderr: '', error: '' };
@@ -142,12 +166,50 @@ export async function killProcessTree(pid, options = {}) {
     command = `taskkill.exe ${args.join(' ')}`;
     execRes = await execRunner('taskkill.exe', args, { timeoutMs });
   } else {
-    command = `process.kill(${num}, SIGKILL)`;
-    try {
-      process.kill(num, 'SIGKILL');
-    } catch (err) {
-      execRes = { exitCode: 1, stdout: '', stderr: err.message, error: err.message };
+    const errors = [];
+    const safeKill = (target, signal) => {
+      try {
+        killFn(target, signal);
+        return { ok: true, esrch: false };
+      } catch (err) {
+        if (err && err.code === 'ESRCH') {
+          return { ok: true, esrch: true };
+        }
+        const msg = err?.message || String(err);
+        errors.push(`kill(${target}, ${signal}): ${msg}`);
+        return { ok: false, error: msg };
+      }
+    };
+
+    safeKill(-num, 'SIGTERM');
+    for (const id of trackedPids) {
+      safeKill(id, 'SIGTERM');
     }
+
+    let aliveAfterTerm = trackedPids.filter((id) => processProbe(id));
+    if (aliveAfterTerm.length > 0 && graceMs > 0) {
+      await sleep(graceMs);
+      aliveAfterTerm = trackedPids.filter((id) => processProbe(id));
+    }
+
+    let escalated = false;
+    if (aliveAfterTerm.length > 0) {
+      escalated = true;
+      safeKill(-num, 'SIGKILL');
+      for (const id of aliveAfterTerm) {
+        safeKill(id, 'SIGKILL');
+      }
+    }
+
+    command = escalated
+      ? `kill -TERM/-KILL -${num} (${trackedPids.join(',')})`
+      : `kill -TERM -${num} (${trackedPids.join(',')})`;
+    execRes = {
+      exitCode: errors.length > 0 ? 1 : 0,
+      stdout: '',
+      stderr: errors.join('; '),
+      error: errors.join('; '),
+    };
   }
 
   let survivingPids = trackedPids.filter((id) => processProbe(id));

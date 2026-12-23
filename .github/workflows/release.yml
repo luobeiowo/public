@@ -1,0 +1,113 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Package and Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web-next/package-lock.json
+
+      - name: Gate 1 - OSS preflight security and path scan
+        run: npm run preflight
+
+      - name: Gate 2 - Node.js test suite
+        run: npm test
+
+      - name: Gate 3a - Install frontend dependencies
+        run: npm --prefix web-next ci
+
+      - name: Gate 3b - Frontend lint
+        run: npm run lint:web
+
+      - name: Gate 3c - Frontend production build
+        run: npm run build:web
+
+      - name: Build clean release archives and checksums
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="human-ai-studio-${TAG_NAME}"
+          STAGE_DIR="release-stage/${PKG_NAME}"
+          OUT_DIR="release-artifacts"
+
+          rm -rf release-stage "${OUT_DIR}"
+          mkdir -p "${STAGE_DIR}" "${OUT_DIR}"
+
+          for f in package.json LICENSE README.md README.en.md CONTRIBUTING.md SECURITY.md start.sh; do
+            if [ -f "$f" ]; then
+              cp "$f" "${STAGE_DIR}/$f"
+            fi
+          done
+          if [ -f "${STAGE_DIR}/start.sh" ]; then
+            chmod +x "${STAGE_DIR}/start.sh"
+          fi
+
+          for d in server web scripts config assets; do
+            if [ -d "$d" ]; then
+              cp -R "$d" "${STAGE_DIR}/$d"
+            fi
+          done
+
+          mkdir -p "${STAGE_DIR}/docs"
+          for df in docs/OSS_ROADMAP.md docs/github-release-checklist.md; do
+            if [ -f "$df" ]; then
+              cp "$df" "${STAGE_DIR}/${df}"
+            fi
+          done
+          for dd in docs/portable-skills docs/assets; do
+            if [ -d "$dd" ]; then
+              cp -R "$dd" "${STAGE_DIR}/${dd}"
+            fi
+          done
+
+          mkdir -p "${STAGE_DIR}/web-next"
+          cp -R web-next/dist "${STAGE_DIR}/web-next/dist"
+          cp web-next/package.json "${STAGE_DIR}/web-next/package.json"
+
+          # Defense-in-depth exclusion of local runtime data, caches, and private files
+          rm -rf \
+            "${STAGE_DIR}/data" \
+            "${STAGE_DIR}/memory" \
+            "${STAGE_DIR}/logs" \
+            "${STAGE_DIR}/output" \
+            "${STAGE_DIR}/node_modules" \
+            "${STAGE_DIR}/web-next/node_modules" \
+            "${STAGE_DIR}/.git" \
+            "${STAGE_DIR}/config/permissions.json"
+          find "${STAGE_DIR}" -type f \( -name '*.lnk' -o -name '*.key' -o -name '*.pem' -o -name '*.db' -o -name '*.log' \) -delete
+
+          tar -czf "${OUT_DIR}/${PKG_NAME}.tar.gz" -C release-stage "${PKG_NAME}"
+          (cd release-stage && zip -rq "../${OUT_DIR}/${PKG_NAME}.zip" "${PKG_NAME}")
+          (cd "${OUT_DIR}" && sha256sum "${PKG_NAME}.tar.gz" "${PKG_NAME}.zip" > SHA256SUMS.txt)
+          cat "${OUT_DIR}/SHA256SUMS.txt"
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release-artifacts/*.tar.gz
+            release-artifacts/*.zip
+            release-artifacts/SHA256SUMS.txt

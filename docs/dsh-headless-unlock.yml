@@ -1,8 +1,0 @@
-- id: authorization
-  disabled: false
-- id: credentials
-  disabled: false
-- id: deepseek-account
-  disabled: false
-  config:
-    desktopPlatform: win32

@@ -24,10 +24,20 @@ import { AddAgentModal } from './AddAgentModal'
 import { AvatarBadge } from './AvatarBadge'
 import { FolderBrowserModal } from './FolderBrowserModal'
 import { RemoteAccessCard } from './RemoteAccessCard'
-import type { AgentProfileItem, CustomAgentConfig, PublicSettings } from '../types/warroom'
+import { RosterManagerSection } from './RosterManagerSection'
+import { EscapeHatchCard } from './EscapeHatchCard'
+import type {
+  AgentProfileItem,
+  CustomAgentConfig,
+  EscapeHatchState,
+  PublicSettings,
+  RosterMember,
+} from '../types/warroom'
 
 interface SettingsPanelProps {
   settings?: PublicSettings
+  roster?: RosterMember[]
+  escapeHatch?: EscapeHatchState
   onRefresh: () => Promise<void>
 }
 
@@ -41,7 +51,7 @@ const AGENT_EFFECT_HINT: Record<EditableAgentId, string> = {
   gemini: '此处配置仅用于保留的 Gemini API / 快速分身通道。',
 }
 
-export function SettingsPanel({ settings, onRefresh }: SettingsPanelProps) {
+export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: SettingsPanelProps) {
   const initializedRef = useRef(false)
   const [selectedAgent, setSelectedAgent] = useState<EditableAgentId>('dafeiyu')
 
@@ -492,6 +502,12 @@ export function SettingsPanel({ settings, onRefresh }: SettingsPanelProps) {
             </div>
           </div>
         </section>
+
+        {/* 0.5. 统一团队名册（Unified Roster） */}
+        <RosterManagerSection initialRoster={roster} onRefresh={onRefresh} />
+
+        {/* 0.6. 防掉线逃生舱 */}
+        <EscapeHatchCard summary={escapeHatch} onRefresh={onRefresh} />
 
         {/* 1. 成员名字与提示词编辑器 */}
         <section className="bg-white rounded-2xl border border-stone-200/80 p-5 shadow-xs space-y-4">

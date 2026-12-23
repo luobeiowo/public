@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Verify (${{ matrix.os }} / Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+        node-version: ['22']
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node-version }}
+          cache: 'npm'
+          cache-dependency-path: web-next/package-lock.json
+
+      - name: Print Node.js version
+        run: node -v
+
+      - name: Gate 1 - OSS preflight security and path scan
+        run: npm run preflight
+
+      - name: Gate 2 - Node.js unit, E2E, cross-platform, and stress tests
+        run: npm test
+
+      - name: Gate 3a - Install frontend dependencies
+        run: npm --prefix web-next ci
+
+      - name: Gate 3b - Frontend lint
+        run: npm run lint:web
+
+      - name: Gate 3c - Frontend production build
+        run: npm run build:web

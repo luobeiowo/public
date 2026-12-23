@@ -63,6 +63,9 @@ function reconcileWarroomState(prev: WarroomState | null, next: WarroomState): W
     JSON.stringify(prev.tasks) === JSON.stringify(next.tasks) &&
     JSON.stringify(prev.uploads) === JSON.stringify(next.uploads) &&
     JSON.stringify(prev.settings) === JSON.stringify(next.settings) &&
+    JSON.stringify(prev.roster) === JSON.stringify(next.roster) &&
+    JSON.stringify(prev.escapeHatch) === JSON.stringify(next.escapeHatch) &&
+    JSON.stringify(prev.onboarding) === JSON.stringify(next.onboarding) &&
     JSON.stringify(prev.kernel) === JSON.stringify(next.kernel)
   ) {
     return prev

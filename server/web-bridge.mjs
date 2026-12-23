@@ -8,6 +8,7 @@ import { createAdapterRegistry } from './adapters/adapter-registry.mjs';
 import { createAntigravityAdapter } from './adapters/antigravity-adapter.mjs';
 import { createCodexAdapter } from './adapters/codex-adapter.mjs';
 import { createDeepSeekAdapter } from './adapters/deepseek-adapter.mjs';
+import { createDemoAdapter, DEFAULT_DEMO_MEMBERS } from './adapters/demo-adapter.mjs';
 import { createFailoverAdapter } from './adapters/failover-adapter.mjs';
 import { createOpenAiCompatPlugin } from './adapters/plugins/openai-compat.mjs';
 import { listTaskArtifacts } from './agent-tools.mjs';
@@ -40,6 +41,7 @@ import { createAuthRoutes } from './routes/auth.mjs';
 import { createBlackboardRoutes } from './routes/blackboard.mjs';
 import { createChatRoutes } from './routes/chat.mjs';
 import { createEscapeHatchRoutes } from './routes/escape-hatch.mjs';
+import { createOnboardingRoutes } from './routes/onboarding.mjs';
 import { createSettingsRoutes } from './routes/settings.mjs';
 import { createTasksRoutes } from './routes/tasks.mjs';
 import { createUploadsRoutes } from './routes/uploads.mjs';
@@ -479,6 +481,32 @@ export function createWarroomServer(options = {}) {
       selfPort: port,
     });
   }
+  const demoModeEnv = Boolean(options.demoMode || String(process.env.WARROOM_DEMO_MODE || '').trim() === '1');
+  const isConfiguredApiKey = (val) => {
+    if (typeof val !== 'string') return false;
+    const trimmed = val.trim();
+    if (!trimmed) return false;
+    return !/^(YOUR_|PLACEHOLDER|DUMMY|REDACTED|EXAMPLE)/i.test(trimmed);
+  };
+  const getOnboardingStatus = () => {
+    const curSecrets = configCenter.loadSecrets() || {};
+    const hasSecretsFile = Boolean(configCenter.secretsPath && fs.existsSync(configCenter.secretsPath));
+    const customKeys =
+      curSecrets.customAgentKeys && typeof curSecrets.customAgentKeys === 'object'
+        ? Object.values(curSecrets.customAgentKeys)
+        : [];
+    const hasAnyApiKey = [
+      curSecrets.deepseekApiKey,
+      curSecrets.openaiApiKey,
+      curSecrets.geminiApiKey,
+      ...customKeys,
+    ].some(isConfiguredApiKey);
+    const allMembers = rosterService.listMembers({ includeDisabled: true });
+    const hasRoster = allMembers.length > 0;
+    const demoMode = Boolean(demoModeEnv || allMembers.some((m) => m.driver === 'demo'));
+    const needsSetup = Boolean(!hasAnyApiKey && !hasRoster && !demoMode);
+    return { needsSetup, hasSecretsFile, hasAnyApiKey, hasRoster, demoMode };
+  };
   const getDynamicCallableIds = () =>
     Array.from(
       new Set([
@@ -903,6 +931,17 @@ export function createWarroomServer(options = {}) {
         apiKeyResolver: () => configCenter.getCustomAgentApiKey(id),
         proxyConfig: curProxy,
       });
+    } else if (member.driver === 'demo') {
+      adapter = createDemoAdapter({
+        agentId: id,
+        displayName: displayFull,
+        role: member.role || '',
+        persona: member.persona || '',
+        model: member.model || 'demo-offline-v1',
+        aliases: member.aliases || [],
+        autoJoinAutonomous: member.autoJoinAutonomous !== false,
+        delayMs: options.demoDelayMs ?? 180,
+      });
     } else if (member.driver === 'generic-cli') {
       adapter = registry.create('generic-cli', {
         agentId: id,
@@ -921,10 +960,10 @@ export function createWarroomServer(options = {}) {
     if (adapter) {
       adapter.aliases = Array.isArray(member.aliases) ? member.aliases : [];
       adapter.autoJoinAutonomous = member.autoJoinAutonomous !== false;
-      adapter.autoReadInWorkMode = Boolean(member.autoReadInWorkMode);
+      adapter.autoReadInWorkMode = member.driver === 'demo' ? false : Boolean(member.autoReadInWorkMode);
       adapter.capabilities = Object.freeze({
         ...(adapter.capabilities || {}),
-        maxGrantLevel: member.maxGrantLevel || adapter.capabilities?.maxGrantLevel || 'L1',
+        maxGrantLevel: member.driver === 'demo' ? 'L0' : member.maxGrantLevel || adapter.capabilities?.maxGrantLevel || 'L1',
       });
       registry.register(adapter);
       orchestrator.registerAdapter(adapter);
@@ -941,6 +980,12 @@ export function createWarroomServer(options = {}) {
       if (!registry.get(m.id)) {
         void syncRosterMemberRuntime(m);
       }
+    }
+  }
+  if (demoModeEnv && rosterService.listMembers({ includeDisabled: true }).length === 0) {
+    for (const tpl of DEFAULT_DEMO_MEMBERS) {
+      const saved = rosterService.saveMember(tpl, { createOnly: false, selfPort: actualBoundPort || port });
+      void syncRosterMemberRuntime(saved);
     }
   }
 
@@ -1076,6 +1121,7 @@ export function createWarroomServer(options = {}) {
       roster,
       settings: configCenter.getPublicSettings(),
       escapeHatch: escapeHatchService.getSummary(getEscapeHatchAdapter()),
+      onboarding: getOnboardingStatus(),
       kernel: {
         ...orchestrator.getRoomSnapshot(activeTurnTaskId),
         workspaceRoot: getWorkspaceRoot(),
@@ -1610,6 +1656,7 @@ export function createWarroomServer(options = {}) {
     syncCustomAgentRuntime,
     syncRosterMemberRuntime,
     rosterService,
+    getOnboardingStatus,
     getRemoteAuth: () => remoteAuth,
     setRemoteAuth: (nextAuth) => {
       remoteAuth = saveRemoteAuth(remoteAuthPath, nextAuth);
@@ -1654,6 +1701,7 @@ export function createWarroomServer(options = {}) {
   const adapterRoutes = createAdapterRoutes(routeCtx);
   const featureRoutes = [
     createEscapeHatchRoutes(routeCtx),
+    createOnboardingRoutes(routeCtx),
     createSettingsRoutes(routeCtx),
     createAgentsRoutes(routeCtx),
     createAuthRoutes(routeCtx),

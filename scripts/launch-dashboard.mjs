@@ -29,17 +29,40 @@ function checkRunning() {
   });
 }
 
-function findAppBrowser() {
-  const envPref = String(process.env.WARROOM_APP_BROWSER || '').trim();
-  const edgeCandidates = [
-    'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
-    'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
-  ];
-  const chromeCandidates = [
-    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
-    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
-    path.join(process.env.LOCALAPPDATA || '', 'Google', 'Chrome', 'Application', 'chrome.exe'),
-  ].filter(Boolean);
+export function findAppBrowser({
+  platform = process.platform,
+  env = process.env,
+  existsSync = fs.existsSync,
+} = {}) {
+  const envPref = String(env?.WARROOM_APP_BROWSER || '').trim();
+  let edgeCandidates = [];
+  let chromeCandidates = [];
+
+  if (platform === 'win32') {
+    edgeCandidates = [
+      'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe',
+      'C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe',
+    ];
+    chromeCandidates = [
+      'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+      'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+      env?.LOCALAPPDATA ? path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe') : '',
+    ].filter(Boolean);
+  } else if (platform === 'darwin') {
+    edgeCandidates = ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'];
+    chromeCandidates = [
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    ];
+  } else {
+    edgeCandidates = ['/usr/bin/microsoft-edge', '/usr/bin/microsoft-edge-stable'];
+    chromeCandidates = [
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+    ];
+  }
 
   let ordered = [...edgeCandidates, ...chromeCandidates];
   if (envPref) {
@@ -54,11 +77,38 @@ function findAppBrowser() {
   }
 
   for (const candidate of ordered) {
-    if (candidate && fs.existsSync(candidate)) {
+    if (candidate && existsSync(candidate)) {
       return candidate;
     }
   }
   return null;
+}
+
+export function resolveOpenBrowserCommand(targetUrl = URL, platform = process.platform) {
+  if (platform === 'win32') {
+    return { command: 'cmd.exe', args: ['/c', 'start', '', targetUrl] };
+  }
+  if (platform === 'darwin') {
+    return { command: 'open', args: [targetUrl] };
+  }
+  return { command: 'xdg-open', args: [targetUrl] };
+}
+
+export function openBrowser(targetUrl = URL, { platform = process.platform, execRunner = null } = {}) {
+  const { command, args } = resolveOpenBrowserCommand(targetUrl, platform);
+  if (typeof execRunner === 'function') {
+    return Promise.resolve(execRunner(command, args, { windowsHide: true })).then(() => ({
+      mode: 'fallback',
+      browserPath: null,
+      command,
+      args,
+    }));
+  }
+  return new Promise((resolve) => {
+    execFile(command, args, { windowsHide: true }, () => {
+      resolve({ mode: 'fallback', browserPath: null, command, args });
+    });
+  });
 }
 
 function buildAppLaunchArgs(browserPath) {
@@ -90,11 +140,7 @@ function openAppWindow() {
     return Promise.resolve({ mode: 'app', browserPath, args });
   }
 
-  return new Promise((resolve) => {
-    execFile('rundll32.exe', ['url.dll,FileProtocolHandler', URL], { windowsHide: true }, () => {
-      resolve({ mode: 'fallback', browserPath: null, args: [URL] });
-    });
-  });
+  return openBrowser(URL);
 }
 
 async function main() {
@@ -137,4 +183,6 @@ async function main() {
   await openAppWindow();
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename)) {
+  main();
+}

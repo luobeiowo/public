@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { createAntigravityAdapter } from './antigravity-adapter.mjs';
 import { createCodexAdapter } from './codex-adapter.mjs';
 import { createDeepSeekAdapter } from './deepseek-adapter.mjs';
+import { createDemoAdapter } from './demo-adapter.mjs';
 import { createFailoverAdapter } from './failover-adapter.mjs';
 import { createGenericCliPlugin } from './plugins/generic-cli.mjs';
 import { createOpenAiCompatPlugin } from './plugins/openai-compat.mjs';
@@ -14,6 +15,7 @@ export function createAdapterRegistry() {
     ['codex', createCodexAdapter],
     ['antigravity', createAntigravityAdapter],
     ['deepseek', createDeepSeekAdapter],
+    ['demo', createDemoAdapter],
     ['failover', createFailoverAdapter],
     ['openai-compat', createOpenAiCompatPlugin],
     ['generic-cli', createGenericCliPlugin],

@@ -14,6 +14,7 @@ export const ROSTER_DRIVERS = Object.freeze([
   'antigravity',
   'codex',
   'deepseek',
+  'demo',
   'openai-compat',
   'generic-cli',
   'failover',
@@ -35,6 +36,7 @@ const DEFAULT_MAX_LEVEL_BY_DRIVER = Object.freeze({
   failover: 'L3',
   codex: 'L2',
   deepseek: 'L2',
+  demo: 'L0',
   'openai-compat': 'L1',
   'generic-cli': 'L1',
 });
@@ -91,10 +93,11 @@ export function validateRosterMember(raw, { selfPort = 18960 } = {}) {
   }
 
   const defaultMax = DEFAULT_MAX_LEVEL_BY_DRIVER[driver] || 'L1';
-  const rawMax = String(raw.maxGrantLevel || defaultMax).trim().toUpperCase();
-  if (!VALID_GRANT_LEVELS.includes(rawMax)) {
-    throw makeError(`无效的 maxGrantLevel: ${rawMax}（可选: L0 | L1 | L2 | L3）`, 'INVALID_MAX_GRANT_LEVEL', 400);
+  const requestedMax = String(raw.maxGrantLevel || defaultMax).trim().toUpperCase();
+  if (!VALID_GRANT_LEVELS.includes(requestedMax)) {
+    throw makeError(`无效的 maxGrantLevel: ${requestedMax}（可选: L0 | L1 | L2 | L3）`, 'INVALID_MAX_GRANT_LEVEL', 400);
   }
+  const rawMax = driver === 'demo' ? 'L0' : requestedMax;
 
   const displayName = String(raw.displayName || id).trim().slice(0, 48) || id;
   const emoji = String(raw.emoji || '').trim().slice(0, 8);

@@ -301,7 +301,8 @@ test('HTTP /api/roster supports CRUD, enforces auth & loopback for generic-cli, 
     const listRes = await httpJson(`${baseUrl}/api/roster`);
     assert.equal(listRes.statusCode, 200);
     assert.ok(listRes.data.roster.some((m) => m.id === 'planner'));
-    assert.equal(listRes.data.drivers.length, 6);
+    assert.equal(listRes.data.drivers.length, 7);
+    assert.ok(listRes.data.drivers.includes('demo'));
 
     const stateRes = await httpJson(`${baseUrl}/api/state`);
     assert.equal(stateRes.statusCode, 200);

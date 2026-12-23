@@ -55,10 +55,10 @@ function isPathInside(target, base) {
 function hasSymlinkOrJunctionInChain(targetPath, stopRoot) {
   let current = targetPath;
   while (true) {
-    if (fs.existsSync(current)) {
+    try {
       const stat = fs.lstatSync(current);
       if (stat.isSymbolicLink()) return true;
-    }
+    } catch {}
     if (isPathInside(stopRoot, current) && current.length <= stopRoot.length) break;
     const parent = path.dirname(current);
     if (parent === current) break;

@@ -1,8 +1,8 @@
 # GitHub 开源发布前体检报告与保姆级发布清单
 
-- **更新时间**：`2026-12-23 19:10 +08:00`（阶段 1 地基打牢完成后复扫）
+- **更新时间**：`2026-12-23 20:32 +08:00`（阶段 5 仓库瘦身与开源门面完成后复扫）
 - **体检工具**：`scripts/oss-preflight.mjs`（纯 Node.js 只读扫描，零外部依赖）
-- **实测命令**：`D:\nodejs\node.exe scripts\oss-preflight.mjs`（严格模式，退出码 `0`）
+- **实测命令**：`npm run preflight`（严格模式，退出码 `0`）
 
 ---
 
@@ -41,11 +41,29 @@
 - [x] `output/`（防止 `review_inbox.md` 与 `review_history/` 中的私人聊天记录外泄）
 - [x] `人机工作室.lnk`、`*.lnk`（防止 Windows 绝对路径快捷方式泄露）
 - [x] `*.tmp`、`*.tmp.*`、`*.bak`、`*.corrupt.*`、`.DS_Store`、`Thumbs.db`
-- [x] `__pycache__/`、`作战室体检与测试_20261221/mock_tests/__pycache__/`
+- [x] `__pycache__/`、`作战室体检与测试_20261221/`（仅本地保留，不删除任何文件）
+- [x] `docs/` 下 38 份历史个人验收/复盘报告与旧配置草稿（见下节完整清单）
 - [x] `node_modules/`、`web-next/node_modules/`、`web-next/dist/`
 - [x] `.env`、`.env.*`、`*.key`、`*.pem`、`*.pfx`、`*.p12`
 
-> **后续演进**：其余 5 个开源化阶段（人设解耦、跨平台兼容、Onboarding/Demo 模式、仓库瘦身与门面图、GitHub Actions 双系统 CI）见 [docs/OSS_ROADMAP.md](./OSS_ROADMAP.md)。
+---
+
+## 三（续）、已通过 `.gitignore` 隔离的本机历史私人文件清单（零删除）
+
+> 以下文件与目录**均完整保留在本机磁盘**，仅写入 `.gitignore` 以避免进入公开 Git 仓库。已核验不影响 `npm test` 与本机 Python `mock_tests/` 运行。
+
+- **本机审计与压测目录（1 个）**：
+  - `作战室体检与测试_20261221/`（含 `audit_report.md`、`architecture.md`、`runbook.md`、`escape_hatch_runbook.md`、`preflight_check.ps1` 与 `mock_tests/`）
+- **`docs/` 下历史个人验收/复盘文档（38 份）**：
+  - 里程碑报告：`Milestone1A` / `Milestone1B` / `Milestone2` / `Milestone3` / `Milestone4` / `Milestone4B~4H` 共 12 份
+  - 阶段验收报告：`阶段一` / `阶段二` / `阶段三` / `阶段四` 共 4 份
+  - 本机结构/架构/复盘/专题报告：`Antigravity_CLI接入作战室合规与架构复核报告.md`、`README.md`、`Step0_现状盘点与改造切入点报告.md`、`WebNext_Vite前端结构优化报告_261215.md`、`acceptance_checklist_task5.md`、`dsh-headless-unlock.yml`、`dsh-warroom-patch.yml`、`task5_acceptance_checklist.md`、`上线前安全自检与动态工作区升级验收报告_261215.md`、`人机工作室_前后端结构全景与升级参考_261214.md`、`人机工作室_当前完整前后端架构与文件清单_261215.md`、`人机工作室_最新项目结构清单_261215.md`、`作战室拟人群聊与身份认知升级方案.md`、`作战室现状与对话简报_供Gemini参考.md`、`哈基米专用值守对话迁移与自动运行指南.md`、`四方作战室重构可行方案_互通协作与交叉审查.md`、`多模型与新成员扩展接入方案_261215.md`、`头像上传与右键编辑改造验收报告_261215.md`、`指挥室不AT不回复问题诊断报告.md`、`指挥室系统架构详细说明.md`、`指挥室联调问题总复盘与修复清单_261207.md`、`远端与手机适配验收报告_261215.md`
+- **保留公开跟踪的 `docs/` 内容**：
+  - `docs/OSS_ROADMAP.md`
+  - `docs/github-release-checklist.md`
+  - `docs/portable-skills/`（4 个标准跨工具 `SKILL.md` 技能包与 `README.md`）
+
+> **后续演进**：阶段 1–5（除 `docs/assets/` 待人工补充真实控制台截图外）均已完成，下一阶段为阶段 6（GitHub Actions 双系统 CI），详见 [docs/OSS_ROADMAP.md](./OSS_ROADMAP.md)。
 
 ---
 

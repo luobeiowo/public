@@ -10,6 +10,7 @@
   },
   "scripts": {
     "start": "node server/web-bridge.mjs",
+    "init": "node scripts/init-config.mjs",
     "test": "node --test tests/*.test.mjs",
     "preflight": "node scripts/oss-preflight.mjs",
     "setup": "node scripts/setup-agents.mjs",

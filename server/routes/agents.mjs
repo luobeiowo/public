@@ -17,7 +17,7 @@ export function createAgentsRoutes(ctx) {
     broadcastState,
   } = ctx;
 
-  const ROSTER_DRIVERS = ['antigravity', 'codex', 'deepseek', 'openai-compat', 'generic-cli', 'failover'];
+  const ROSTER_DRIVERS = ['antigravity', 'codex', 'deepseek', 'demo', 'openai-compat', 'generic-cli', 'failover'];
   const LEVEL_RANK = { L0: 0, L1: 1, L2: 2, L3: 3 };
 
   return async function handleAgentsRoute(req, res, url) {
