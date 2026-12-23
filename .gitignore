@@ -1,8 +1,8 @@
 # Local runtime data, secrets, and logs (never commit!)
-data/
-memory/
-logs/
-config/permissions.json
+/data/
+/memory/
+/logs/
+/config/permissions.json
 
 # Dependencies & build outputs
 node_modules/
@@ -19,7 +19,7 @@ web-next/dist/
 *.log
 
 # Private exports, local shortcuts, and temp artifacts
-output/
+/output/
 人机工作室.lnk
 *.lnk
 *.tmp
