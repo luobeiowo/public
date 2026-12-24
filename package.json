@@ -16,6 +16,8 @@
     "setup": "node scripts/setup-agents.mjs",
     "build:web": "npm --prefix web-next run build",
     "lint:web": "npm --prefix web-next run lint",
-    "dev:web": "npm --prefix web-next run dev"
+    "dev:web": "npm --prefix web-next run dev",
+    "tauri:dev": "npx --yes @tauri-apps/cli@2 dev",
+    "tauri:build": "npx --yes @tauri-apps/cli@2 build"
   }
 }

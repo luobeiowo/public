@@ -8,6 +8,8 @@
 node_modules/
 web-next/node_modules/
 web-next/dist/
+src-tauri/target/
+src-tauri/gen/
 
 # Sensitive credentials & keys
 .env

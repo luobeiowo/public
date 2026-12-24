@@ -1,0 +1,96 @@
+name: Desktop Build (Tauri)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src-tauri/**'
+      - 'web-next/**'
+      - 'assets/warroom.ico'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Build Tauri Windows Client
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: web-next/package-lock.json
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - name: Install frontend dependencies
+        run: npm --prefix web-next ci
+
+      - name: Build Tauri 2 Windows app and installers
+        run: npm run tauri:build
+
+      - name: Verify PE binary, bundle artifacts, and print checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'src-tauri/target/release/human-ai-studio.exe'
+          if (-not (Test-Path $exe)) {
+            throw "Expected executable not found: $exe"
+          }
+
+          $bytes = [System.IO.File]::ReadAllBytes($exe)
+          if ($bytes.Length -lt 1024 -or $bytes[0] -ne 0x4D -or $bytes[1] -ne 0x5A) {
+            throw "Invalid Windows PE header (missing MZ magic) in $exe"
+          }
+
+          $targets = @(Get-Item $exe)
+          if (Test-Path 'src-tauri/target/release/bundle') {
+            $bundleFiles = Get-ChildItem -Path 'src-tauri/target/release/bundle' -Recurse -File -Include '*.exe', '*.msi'
+            $targets += $bundleFiles
+          }
+
+          $lines = @(
+            '### Tauri Windows Build Verification',
+            '',
+            '| Artifact | Size (MB) | SHA256 |',
+            '| --- | ---: | --- |'
+          )
+
+          foreach ($item in $targets) {
+            $sizeMb = [math]::Round($item.Length / 1MB, 2)
+            $hash = (Get-FileHash -Path $item.FullName -Algorithm SHA256).Hash
+            $rel = Resolve-Path -Relative $item.FullName
+            $lines += "| ``$rel`` | $sizeMb | ``$hash`` |"
+          }
+
+          $lines -join "`n" | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Upload Windows executable and installers
+        uses: actions/upload-artifact@v4
+        with:
+          name: human-ai-studio-windows-tauri
+          retention-days: 14
+          if-no-files-found: error
+          path: |
+            src-tauri/target/release/human-ai-studio.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/nsis/*.exe
