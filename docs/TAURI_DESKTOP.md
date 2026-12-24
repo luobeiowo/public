@@ -1,46 +1,52 @@
-# Tauri 2 桌面客户端构建指南
+# Tauri 2 桌面客户端构建与三端发布指南
 
-本项目已在 `src-tauri/` 接入轻量级 **Tauri 2** 桌面壳，复用系统原生 WebView2（Windows）作为独立窗口载体，**无需打包 Chromium 或 Python**，与原有 `npm start` / 浏览器访问模式完全兼容。
+本项目已在 `src-tauri/` 接入轻量级 **Tauri 2** 桌面壳，复用各平台原生系统 WebView（Windows WebView2 / macOS WKWebView / Linux WebKitGTK）作为独立窗口载体，**无需打包 Chromium 或 Python**，与原有 `npm start` / `bash start.sh` 浏览器模式完全兼容。
 
 ## 已实现能力
 
-- **无黑框托管后端**：启动时自动探测 `http://127.0.0.1:18960`；若服务尚未运行，自动以 `CREATE_NO_WINDOW` 无控制台窗口方式拉起 `node server/web-bridge.mjs`，日志写入 `logs/web-bridge.log`。
+- **无黑框托管后端**：启动时自动探测 `http://127.0.0.1:18960`；若服务尚未运行，自动拉起 `node server/web-bridge.mjs`（Windows 使用 `CREATE_NO_WINDOW` 隐藏控制台；macOS/Linux 自动兜底探测 Homebrew、Volta、fnm、nvm 等常见 Node.js 路径），日志写入 `logs/web-bridge.log`。
 - **就绪后再显示窗口**：后台轮询端口就绪（最长 10 秒），再自动导航并显示独立主窗口，避免白屏或连接拒绝页。
 - **系统托盘常驻**：
-  - 点击右上角关闭按钮默认隐藏到系统托盘，避免误断正在运行的 Agent 任务；
+  - 点击关闭按钮默认隐藏到系统托盘，避免误断正在运行的 Agent 任务；
   - 左键点击托盘图标恢复主窗口；
   - 右键托盘提供 **打开人机工作室**、**在浏览器中打开**、**退出**（仅回收由本客户端拉起的 `node` 子进程，绝不误杀外部手动启动的服务）。
-- **零侵入零额外 npm 依赖**：不向根 `package.json` 添加 `dependencies`，不影响现有 `npm test` 与双系统 CI。
+- **三端图标自动生成**：以 `web-next/public/app-icon-512.png` 为单一源图，构建前通过 `npm run tauri:icons` 自动生成多帧 `.ico`、`.icns` 与多尺寸 `.png`（产物目录 `src-tauri/icons/` 已加入 `.gitignore`）。
 
-## 本机首次编译前提（Windows）
+## 云端自动构建与发版（推荐，无需本机装 Rust）
 
-1. **Node.js `>= 22.5.0`**（本项目既有要求）
-2. **Rust 工具链**（`rustc` / `cargo`，安装 [rustup](https://rustup.rs/)，Windows 默认带 MSVC 工具链）
-3. **Visual Studio Build Tools**（勾选“使用 C++ 的桌面开发”，包含 MSVC 链接器与 Windows SDK）
-4. **WebView2 Runtime**（Windows 11 默认自带；Windows 10 若缺失可从微软官网安装）
+- **日常构建**：推送到 `main`（或手动触发）`.github/workflows/desktop.yml`，将在 `windows-latest`、`ubuntu-latest`、`macos-latest` 并行打包并上传 Artifact（保留 14 天）：
+  - Windows：`human-ai-studio.exe`、`.msi`、NSIS `-setup.exe`
+  - Linux：`human-ai-studio`、`.deb`
+  - macOS：`.dmg`
+- **正式发版**：推送 `v*.*.*` 标签触发 `.github/workflows/release.yml`，自动先通过三道门禁发布源码归档与 `SHA256SUMS.txt`，再将三端桌面安装包追加上传到同一个 GitHub Release。
 
-## 构建与运行命令
+## 各平台首次运行提示
+
+- **共同前提**：本机需安装 **Node.js `>= 22.5.0`**，且将客户端放在项目根目录运行（或通过 `WARROOM_ROOT` 指向项目根目录）。
+- **macOS 未签名提示**：开源版本未使用付费 Apple Developer 证书签名；首次打开 `.dmg` 中的应用如提示“无法验证开发者”，请在 Finder 中右键点击应用选择「打开」，或在终端执行：
+  ```bash
+  xattr -cr "/Applications/Human-AI Studio.app"
+  ```
+- **Linux 托盘图标**：如在 GNOME 桌面环境未显示系统托盘，可安装 AppIndicator 扩展（或直接通过浏览器访问 `http://127.0.0.1:18960`）。
+
+## 本机编译前提（可选）
+
+- **Windows**：Node.js `>= 22.5.0`、Rust 工具链（`rustup`）、Visual Studio Build Tools（C++ 桌面开发）、WebView2 Runtime（Win11 自带）。
+- **macOS**：Node.js `>= 22.5.0`、Rust 工具链、Xcode Command Line Tools（`xcode-select --install`）。
+- **Linux (Ubuntu/Debian)**：Node.js `>= 22.5.0`、Rust 工具链，以及：
+  ```bash
+  sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+  ```
 
 在项目根目录执行：
 
-```powershell
-# 1. 开发模式（自动编译 Rust 壳并拉起独立窗口）
-npm run tauri:dev
-
-# 2. 正式打包（自动先执行 npm run build:web，再产出轻量 .exe / .msi / NSIS 安装包）
-npm run tauri:build
+```bash
+npm run tauri:dev    # 本地开发调试
+npm run tauri:build  # 自动生成三端图标、构建前端并打包
 ```
 
-产物位于：
-- 绿色可执行文件：`src-tauri/target/release/human-ai-studio.exe`
-- 安装包目录：`src-tauri/target/release/bundle/`
-
-## 环境变量说明（可选）
+## 可选环境变量
 
 - `WARROOM_PORT`：自定义本地服务端口（默认 `18960`）。
-- `WARROOM_ROOT`：当 `.exe` 被单独拷贝到其他位置运行、且父目录不包含 `server/web-bridge.mjs` 时，用此变量指向项目根目录。
-
-## 下一步增强（可选）
-
-- 如需多尺寸 `.png` / `.icns` 跨平台图标，可运行 `npx --yes @tauri-apps/cli@2 icon path/to/1024x1024.png` 自动生成并更新 `src-tauri/tauri.conf.json`。
-- 后续若要做到“小白电脑连 Node.js 都不用装”，可在 `tauri.conf.json` 的 `bundle.externalBin` 中接入官方 Node.js sidecar 二进制或将后端打包为单文件运行时。
+- `WARROOM_ROOT`：当桌面客户端不在项目根目录运行时，指向包含 `server/web-bridge.mjs` 的目录。
+- `WARROOM_NODE_BIN`：显式指定 `node` 可执行文件路径（优先级高于 `PATH` 与常见路径探测）。

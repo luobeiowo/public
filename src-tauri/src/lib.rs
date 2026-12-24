@@ -75,6 +75,63 @@ fn resolve_project_root() -> Option<PathBuf> {
     None
 }
 
+fn resolve_node_bin() -> PathBuf {
+    if let Ok(custom) = std::env::var("WARROOM_NODE_BIN") {
+        let p = PathBuf::from(custom.trim());
+        if p.is_file() {
+            return p;
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(path_var) = std::env::var("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                let candidate = dir.join("node");
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+        }
+
+        // macOS Finder / Linux 桌面启动时常不加载 shell PATH，按常见安装位置兜底探测
+        let mut candidates: Vec<PathBuf> = vec![
+            PathBuf::from("/opt/homebrew/bin/node"),
+            PathBuf::from("/usr/local/bin/node"),
+            PathBuf::from("/usr/bin/node"),
+        ];
+
+        if let Ok(home) = std::env::var("HOME") {
+            let home_path = PathBuf::from(home);
+            candidates.push(home_path.join(".volta/bin/node"));
+            candidates.push(home_path.join(".fnm/current/bin/node"));
+            candidates.push(home_path.join(".asdf/shims/node"));
+            candidates.push(home_path.join(".local/share/mise/shims/node"));
+
+            let nvm_dir = home_path.join(".nvm/versions/node");
+            if let Ok(entries) = fs::read_dir(&nvm_dir) {
+                let mut versions: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin/node"))
+                    .filter(|p| p.is_file())
+                    .collect();
+                versions.sort();
+                if let Some(latest) = versions.pop() {
+                    candidates.push(latest);
+                }
+            }
+        }
+
+        for candidate in candidates {
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+    }
+
+    PathBuf::from("node")
+}
+
 fn spawn_backend(project_root: &Path, port: u16) -> Result<Child, String> {
     let log_dir = project_root.join("logs");
     let _ = fs::create_dir_all(&log_dir);
@@ -89,7 +146,8 @@ fn spawn_backend(project_root: &Path, port: u16) -> Result<Child, String> {
         .map_err(|e| format!("无法复制日志句柄: {e}"))?;
 
     let script = project_root.join("server").join("web-bridge.mjs");
-    let mut cmd = Command::new("node");
+    let node_bin = resolve_node_bin();
+    let mut cmd = Command::new(&node_bin);
     cmd.arg(&script)
         .arg("--port")
         .arg(port.to_string())
@@ -101,8 +159,12 @@ fn spawn_backend(project_root: &Path, port: u16) -> Result<Child, String> {
     #[cfg(target_os = "windows")]
     cmd.creation_flags(CREATE_NO_WINDOW);
 
-    cmd.spawn()
-        .map_err(|e| format!("启动 Node.js 后端失败（请确认已安装 Node.js >= 22.5）: {e}"))
+    cmd.spawn().map_err(|e| {
+        format!(
+            "启动 Node.js 后端失败（{}，请确认已安装 Node.js >= 22.5）: {e}",
+            node_bin.display()
+        )
+    })
 }
 
 fn open_in_browser(url: &str) {

@@ -10,6 +10,7 @@ web-next/node_modules/
 web-next/dist/
 src-tauri/target/
 src-tauri/gen/
+src-tauri/icons/
 
 # Sensitive credentials & keys
 .env
