@@ -53,8 +53,8 @@ import { handleToolCall } from './tools.mjs';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
-const DASHBOARD_HTML_PATH = path.join(PROJECT_ROOT, 'web', 'dashboard.html');
-const WEB_NEXT_DIST_DIR = path.join(PROJECT_ROOT, 'web-next', 'dist');
+const DASHBOARD_HTML_PATH = path.join(PROJECT_ROOT, 'web', 'legacy', 'dashboard.html');
+const WEB_DIST_DIR = path.join(PROJECT_ROOT, 'web', 'dist');
 const DEFAULT_REMOTE_AUTH_PATH = path.join(PROJECT_ROOT, 'data', 'remote-auth.json');
 const DEFAULT_OUTPUT_DIR = path.join(PROJECT_ROOT, 'output');
 
@@ -397,7 +397,7 @@ export function createWarroomServer(options = {}) {
   const remoteAuthPath = options.remoteAuthPath || DEFAULT_REMOTE_AUTH_PATH;
   const outputDir = options.outputDir || DEFAULT_OUTPUT_DIR;
   const avatarsDir = options.avatarsDir || path.join(storageRoot, 'data', 'avatars');
-  const webNextDistDir = options.webNextDistDir || WEB_NEXT_DIST_DIR;
+  const webDistDir = options.webDistDir || options.webNextDistDir || WEB_DIST_DIR;
   const runtimeDir = options.runtimeDir || path.join(storageRoot, 'data', 'runtime');
   const memoryDir = options.memoryDir || path.join(storageRoot, 'memory');
 
@@ -1819,7 +1819,7 @@ export function createWarroomServer(options = {}) {
       }
 
       if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
-        const distIndex = path.join(webNextDistDir, 'index.html');
+        const distIndex = path.join(webDistDir, 'index.html');
         const targetHtml = fs.existsSync(distIndex) ? distIndex : DASHBOARD_HTML_PATH;
         return serveHtmlFile(req, res, targetHtml, trustedLocal, validToken);
       }
@@ -1835,7 +1835,7 @@ export function createWarroomServer(options = {}) {
         if (hasRawTraversalPattern(rawRequestPath)) {
           return sendJson(res, 403, { ok: false, errorCode: 'PATH_TRAVERSAL_BLOCKED', error: 'Forbidden path' });
         }
-        const staticRes = resolveStaticDistFile(webNextDistDir, url.pathname);
+        const staticRes = resolveStaticDistFile(webDistDir, url.pathname);
         if (staticRes.blocked) {
           return sendJson(res, 403, { ok: false, errorCode: 'PATH_TRAVERSAL_BLOCKED', error: 'Forbidden path' });
         }

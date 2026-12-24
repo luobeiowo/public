@@ -18,16 +18,16 @@ if ! [[ "$NODE_MAJOR" =~ ^[0-9]+$ ]] || [ "$NODE_MAJOR" -lt 22 ]; then
   exit 1
 fi
 
-if [ ! -f "$SCRIPT_DIR/web-next/dist/index.html" ] && [ -f "$SCRIPT_DIR/web-next/package.json" ]; then
-  echo "[start.sh] web-next/dist/index.html not found, building frontend bundle..."
+if [ ! -f "$SCRIPT_DIR/web/dist/index.html" ] && [ -f "$SCRIPT_DIR/web/package.json" ]; then
+  echo "[start.sh] web/dist/index.html not found, building frontend bundle..."
   if ! command -v npm >/dev/null 2>&1; then
-    echo "Error: npm is required to build web-next frontend." >&2
+    echo "Error: npm is required to build web frontend." >&2
     exit 1
   fi
-  if [ ! -d "$SCRIPT_DIR/web-next/node_modules" ]; then
-    npm --prefix "$SCRIPT_DIR/web-next" install
+  if [ ! -d "$SCRIPT_DIR/web/node_modules" ]; then
+    npm --prefix "$SCRIPT_DIR/web" install
   fi
-  npm --prefix "$SCRIPT_DIR/web-next" run build
+  npm --prefix "$SCRIPT_DIR/web" run build
 fi
 
 exec node "$SCRIPT_DIR/server/web-bridge.mjs" "$@"

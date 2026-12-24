@@ -27,7 +27,7 @@
 
 ```mermaid
 flowchart TB
-  UI["Web 控制台 (web-next: React 19 + Vite 8)"] -->|"HTTP REST / SSE 增量流"| Bridge["统一服务入口 (server/web-bridge.mjs :18960)"]
+  UI["Web 控制台 (web: React 19 + Vite 8)"] -->|"HTTP REST / SSE 增量流"| Bridge["统一服务入口 (server/web-bridge.mjs :18960)"]
   Bridge --> Auth["控制面双平面鉴权 (人类控制台 vs MCP 会话)"]
   Bridge --> Orch["编排内核 (server/core/orchestrator.mjs)"]
   Orch --> Roster["统一动态名册 (data/roster.json · 7 种驱动)"]
@@ -72,8 +72,8 @@ human-ai-studio/
 │   ├── core/                      # orchestrator、protocol、process-killer、io-lock、tunnel-manager、memory/、security/
 │   ├── adapters/                  # antigravity/codex/deepseek/demo/failover 与 plugins/（openai-compat/generic-cli）
 │   └── services/                  # roster-service、escape-hatch、review-export、session-summary
-├── web-next/                      # ★ 主力前端（React 19 + TypeScript + Tailwind v4 + Vite 8）
-├── web/                           # 旧版应急回退单文件控制台（/legacy）
+├── web/                           # ★ 统一前端目录（React 19 + TypeScript + Tailwind v4 + Vite 8）
+│   └── legacy/dashboard.html      # 旧版应急回退单文件控制台（/legacy）
 ├── scripts/                       # init-config.mjs、launch-dashboard.mjs、oss-preflight.mjs、hakimi-watch.mjs 等
 ├── config/                        # 脱敏示例模板（secrets/escape-hatch/roster .example.json）
 ├── docs/                          # OSS_ROADMAP.md、github-release-checklist.md 与 portable-skills/

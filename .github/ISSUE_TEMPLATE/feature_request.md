@@ -13,7 +13,7 @@ Describe the behavior, API, or UI change you would like to see.
 
 ## Affected Layer / 涉及模块
 - [ ] Backend orchestration / routes (`server/`)
-- [ ] Web console UI (`web-next/`)
+- [ ] Web console UI (`web/`)
 - [ ] Adapter / plugin (`server/adapters/`)
 - [ ] Security kernel / permissions (`server/core/security/`)
 - [ ] Cross-platform scripts / CI

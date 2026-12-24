@@ -10,7 +10,7 @@
 
 ## 阶段 2：成员与人设解耦（阶段 2A + 2B 已完成）
 - [x] **阶段 2A（后端统一名册内核）**：新增 `server/services/roster-service.mjs`（`data/roster.json`）、中性模板 `config/roster.example.json`、`GET/POST/PATCH/DELETE /api/roster`、旧数据无损迁移与动态 `@` 别名/权限去硬编码
-- [x] **阶段 2B（前端名册与预设切换）**：在控制台设置页 `web-next/src/components/RosterManagerSection.tsx` 提供统一名册管理 UI（增删改、启用切换、`@` 别名、权限上限 `L0–L3`、只写密钥输入与空名册一键导入中性模板 `planner` / `coder` / `reviewer`），并新增 `EscapeHatchCard.tsx` 逃生舱状态监测与热切换面板
+- [x] **阶段 2B（前端名册与预设切换）**：在控制台设置页 `web/src/components/RosterManagerSection.tsx` 提供统一名册管理 UI（增删改、启用切换、`@` 别名、权限上限 `L0–L3`、只写密钥输入与空名册一键导入中性模板 `planner` / `coder` / `reviewer`），并新增 `EscapeHatchCard.tsx` 逃生舱状态监测与热切换面板
 - [ ] 清理文档与默认配置中的个人昵称/特定工作流强耦合措辞
 
 ## 阶段 3：跨平台兼容（已完成）
@@ -20,7 +20,7 @@
 
 ## 阶段 4：首次启动向导（Onboarding）与 Demo 模式（已完成）
 - [x] 新增零 API Key 可体验的内置 Demo/Mock 适配器模式（`server/adapters/demo-adapter.mjs` 强制锁定 `L0` 沙箱、支持 `WARROOM_DEMO_MODE=1` 与 `/api/onboarding/demo` 一键体验）
-- [x] 首次打开控制台检测到全新空环境时展示引导横幅（`web-next/src/components/OnboardingBanner.tsx`，支持 `sessionStorage` 稍后关闭；已配置环境 `onboarding.needsSetup === false` 零打扰）
+- [x] 首次打开控制台检测到全新空环境时展示引导横幅（`web/src/components/OnboardingBanner.tsx`，支持 `sessionStorage` 稍后关闭；已配置环境 `onboarding.needsSetup === false` 零打扰）
 - [x] 提供一键复制示例配置脚本（跨平台零依赖 `scripts/init-config.mjs` 及 `npm run init`，不覆盖已有配置）
 
 ## 阶段 5：仓库瘦身与开源门面（文档与模板已完成，仅余控制台截图待人工补齐）
@@ -33,5 +33,5 @@
 - [x] 新增 `.github/workflows/ci.yml`，在 `windows-latest` 与 `ubuntu-latest` 双系统（Node.js 22、`contents: read` 最小权限）自动执行：
   - `npm run preflight`（开源防泄漏与零硬编码路径门禁）
   - `npm test`（Node.js 原生单测 + 跨平台 + 压测）
-  - `npm --prefix web-next ci && npm run lint:web && npm run build:web`
+  - `npm --prefix web ci && npm run lint:web && npm run build:web`
 - [x] 新增 `.github/workflows/release.yml`（`v*.*.*` 标签触发，生成干净 `.tar.gz`/`.zip` 归档与 `SHA256SUMS.txt` 并自动生成 Release Notes）、`tests/ci-workflows.test.mjs` 静态校验单测及 SemVer 发版文档规范

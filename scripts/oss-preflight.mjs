@@ -144,7 +144,7 @@ function classifyPathCategory(relPosix) {
   if (
     relPosix.startsWith('server/') ||
     relPosix.startsWith('scripts/') ||
-    relPosix.startsWith('web-next/src/') ||
+    relPosix.startsWith('web/src/') ||
     relPosix.startsWith('web/')
   ) {
     return 'runtime';

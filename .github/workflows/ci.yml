@@ -35,7 +35,7 @@ jobs:
         with:
           node-version: ${{ matrix.node-version }}
           cache: 'npm'
-          cache-dependency-path: web-next/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
       - name: Print Node.js version
         run: node -v
@@ -44,7 +44,7 @@ jobs:
         run: npm run preflight
 
       - name: Gate 2a - Install frontend dependencies
-        run: npm --prefix web-next ci
+        run: npm --prefix web ci
 
       - name: Gate 2b - Frontend lint
         run: npm run lint:web

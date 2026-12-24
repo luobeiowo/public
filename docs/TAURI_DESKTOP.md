@@ -10,7 +10,7 @@
   - 点击关闭按钮默认隐藏到系统托盘，避免误断正在运行的 Agent 任务；
   - 左键点击托盘图标恢复主窗口；
   - 右键托盘提供 **打开人机工作室**、**在浏览器中打开**、**退出**（仅回收由本客户端拉起的 `node` 子进程，绝不误杀外部手动启动的服务）。
-- **三端图标自动生成**：以 `web-next/public/app-icon-512.png` 为单一源图，构建前通过 `npm run tauri:icons` 自动生成多帧 `.ico`、`.icns` 与多尺寸 `.png`（产物目录 `src-tauri/icons/` 已加入 `.gitignore`）。
+- **三端图标自动生成**：以 `web/public/app-icon-512.png` 为单一源图，构建前通过 `npm run tauri:icons` 自动生成多帧 `.ico`、`.icns` 与多尺寸 `.png`（产物目录 `src-tauri/icons/` 已加入 `.gitignore`）。
 
 ## 云端自动构建与发版（推荐，无需本机装 Rust）
 

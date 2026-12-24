@@ -152,8 +152,8 @@ test('start.sh uses LF endings, bash shebang, Node >= 22 check, frontend build f
   assert.equal(raw.startsWith('#!/usr/bin/env bash\n'), true, 'start.sh must start with bash shebang');
   assert.match(raw, /node -v/);
   assert.match(raw, /-lt 22/);
-  assert.match(raw, /web-next\/dist\/index\.html/);
-  assert.match(raw, /npm --prefix "\$SCRIPT_DIR\/web-next" run build/);
+  assert.match(raw, /web\/dist\/index\.html/);
+  assert.match(raw, /npm --prefix "\$SCRIPT_DIR\/web" run build/);
   assert.match(raw, /exec node "\$SCRIPT_DIR\/server\/web-bridge\.mjs" "\$@"/);
 });
 

@@ -26,13 +26,13 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: web-next/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
       - name: Gate 1 - OSS preflight security and path scan
         run: npm run preflight
 
       - name: Gate 2a - Install frontend dependencies
-        run: npm --prefix web-next ci
+        run: npm --prefix web ci
 
       - name: Gate 2b - Frontend lint
         run: npm run lint:web
@@ -64,7 +64,7 @@ jobs:
             chmod +x "${STAGE_DIR}/start.sh"
           fi
 
-          for d in server web scripts config assets; do
+          for d in server scripts config assets; do
             if [ -d "$d" ]; then
               cp -R "$d" "${STAGE_DIR}/$d"
             fi
@@ -82,9 +82,12 @@ jobs:
             fi
           done
 
-          mkdir -p "${STAGE_DIR}/web-next"
-          cp -R web-next/dist "${STAGE_DIR}/web-next/dist"
-          cp web-next/package.json "${STAGE_DIR}/web-next/package.json"
+          mkdir -p "${STAGE_DIR}/web"
+          cp -R web/dist "${STAGE_DIR}/web/dist"
+          cp web/package.json "${STAGE_DIR}/web/package.json"
+          if [ -d "web/legacy" ]; then
+            cp -R web/legacy "${STAGE_DIR}/web/legacy"
+          fi
 
           # Defense-in-depth exclusion of local runtime data, caches, and private files
           rm -rf \
@@ -93,7 +96,7 @@ jobs:
             "${STAGE_DIR}/logs" \
             "${STAGE_DIR}/output" \
             "${STAGE_DIR}/node_modules" \
-            "${STAGE_DIR}/web-next/node_modules" \
+            "${STAGE_DIR}/web/node_modules" \
             "${STAGE_DIR}/.git" \
             "${STAGE_DIR}/config/permissions.json"
           find "${STAGE_DIR}" -type f \( -name '*.lnk' -o -name '*.key' -o -name '*.pem' -o -name '*.db' -o -name '*.log' \) -delete
@@ -156,7 +159,7 @@ jobs:
         with:
           node-version: '22'
           cache: 'npm'
-          cache-dependency-path: web-next/package-lock.json
+          cache-dependency-path: web/package-lock.json
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -167,7 +170,7 @@ jobs:
           workspaces: './src-tauri -> target'
 
       - name: Install frontend dependencies
-        run: npm --prefix web-next ci
+        run: npm --prefix web ci
 
       - name: Generate cross-platform Tauri icons
         run: npm run tauri:icons

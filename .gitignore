@@ -6,8 +6,8 @@
 
 # Dependencies & build outputs
 node_modules/
-web-next/node_modules/
-web-next/dist/
+web/node_modules/
+web/dist/
 src-tauri/target/
 src-tauri/gen/
 src-tauri/icons/

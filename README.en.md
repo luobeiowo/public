@@ -27,7 +27,7 @@ A **local-first, zero-dependency** multi-agent collaboration and orchestration s
 
 ```mermaid
 flowchart TB
-  UI["Web Console (web-next: React 19 + Vite 8)"] -->|"HTTP REST / SSE Delta Stream"| Bridge["Unified Host (server/web-bridge.mjs :18960)"]
+  UI["Web Console (web: React 19 + Vite 8)"] -->|"HTTP REST / SSE Delta Stream"| Bridge["Unified Host (server/web-bridge.mjs :18960)"]
   Bridge --> Auth["Dual-Plane Auth (Human Console vs MCP Session)"]
   Bridge --> Orch["Orchestrator (server/core/orchestrator.mjs)"]
   Orch --> Roster["Unified Roster (data/roster.json · 7 Drivers)"]
@@ -72,8 +72,8 @@ human-ai-studio/
 │   ├── core/                      # orchestrator, protocol, process-killer, io-lock, tunnel-manager, memory/, security/
 │   ├── adapters/                  # antigravity, codex, deepseek, demo, failover & plugins/
 │   └── services/                  # roster-service, escape-hatch, review-export, session-summary
-├── web-next/                      # Primary frontend (React 19 + TS + Tailwind v4 + Vite 8)
-├── web/                           # Legacy single-file fallback UI (/legacy)
+├── web/                           # Unified frontend (React 19 + TS + Tailwind v4 + Vite 8)
+│   └── legacy/dashboard.html      # Legacy single-file fallback UI (/legacy)
 ├── scripts/                       # init-config.mjs, launch-dashboard.mjs, oss-preflight.mjs, hakimi-watch.mjs
 ├── config/                        # Desensitized example templates (*.example.json)
 ├── docs/                          # OSS_ROADMAP.md, github-release-checklist.md & portable-skills/
@@ -103,7 +103,7 @@ npm run build:web
 
 # 3. Start the server (Windows / cross-platform)
 npm start
-# Or on Linux / macOS (auto-builds web-next/dist if missing):
+# Or on Linux / macOS (auto-builds web/dist if missing):
 bash start.sh
 
 # Optional: launch zero-API-key offline Demo mode (strictly locked to L0)

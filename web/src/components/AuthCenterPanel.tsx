@@ -30,7 +30,7 @@ interface AuthCenterPanelProps {
   onRefresh: () => Promise<void>
 }
 
-const DEFAULT_DIR_OPTIONS = ['web-next', 'server', 'docs', 'tests']
+const DEFAULT_DIR_OPTIONS = ['web', 'server', 'docs', 'tests']
 const LEVEL_OPTIONS = ['L0', 'L1', 'L2', 'L3'] as const
 const LEVEL_RANK: Record<string, number> = { L0: 0, L1: 1, L2: 2, L3: 3 }
 

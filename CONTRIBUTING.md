@@ -15,7 +15,7 @@ npm run init
 # Optional: seed neutral demo roster (planner / coder / reviewer)
 node scripts/init-config.mjs --with-demo-roster
 
-# 2) Build primary frontend (web-next/)
+# 2) Build primary frontend (web/)
 npm run build:web
 
 # 3) Start the unified HTTP/SSE server on http://127.0.0.1:18960
@@ -55,7 +55,7 @@ npm run preflight
 
 1. Extend `BaseAgentAdapter` from `server/adapters/base-adapter.mjs` and implement `invoke()`, `abort()`, and `healthCheck()`.
 2. Register the new driver factory in `server/adapters/adapter-registry.mjs`.
-3. Add the driver identifier to `ROSTER_DRIVERS` in `server/services/roster-service.mjs`, `server/routes/agents.mjs`, and `RosterDriver` in `web-next/src/types/warroom.ts`.
+3. Add the driver identifier to `ROSTER_DRIVERS` in `server/services/roster-service.mjs`, `server/routes/agents.mjs`, and `RosterDriver` in `web/src/types/warroom.ts`.
 4. **Security defaults**:
    - Start strictly locked to **L0** (proposal-only text) unless explicitly granted by a human operator.
    - Read API keys strictly inside the adapter via `data/secrets.local.json` or `apiKeyResolver`; never persist secrets in `data/roster.json` or `data/escape-hatch.json`.
@@ -96,4 +96,4 @@ Releases follow **Semantic Versioning** (`vMAJOR.MINOR.PATCH`):
 git tag v0.1.0 && git push origin v0.1.0
 ```
 
-Pushing any `v*.*.*` tag triggers [`.github/workflows/release.yml`](./.github/workflows/release.yml), which re-runs all three gates, packages clean `.tar.gz` and `.zip` archives (including built `web-next/dist/` and `docs/portable-skills/`, excluding all runtime data/secrets/local logs), generates `SHA256SUMS.txt`, and publishes a GitHub Release with auto-generated notes.
+Pushing any `v*.*.*` tag triggers [`.github/workflows/release.yml`](./.github/workflows/release.yml), which re-runs all three gates, packages clean `.tar.gz` and `.zip` archives (including built `web/dist/` and `docs/portable-skills/`, excluding all runtime data/secrets/local logs), generates `SHA256SUMS.txt`, and publishes a GitHub Release with auto-generated notes.

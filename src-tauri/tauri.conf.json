@@ -5,7 +5,7 @@
   "identifier": "io.github.luobeiowo.human-ai-studio",
   "build": {
     "beforeBuildCommand": "npm run build:web",
-    "frontendDist": "../web-next/dist"
+    "frontendDist": "../web/dist"
   },
   "app": {
     "windows": [

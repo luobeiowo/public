@@ -69,7 +69,7 @@ function makeTempRoot(prefix) {
   return { root, memoryDir, outputDir, runtimeDir };
 }
 
-test('Phase 1: single-service hosts web-next/dist on /, /legacy fallback, MIME/cache headers, and blocks path traversal', async () => {
+test('Phase 1: single-service hosts web/dist on /, /legacy fallback, MIME/cache headers, and blocks path traversal', async () => {
   const { root, memoryDir, outputDir, runtimeDir } = makeTempRoot('warroom-p1-static-');
   const srv = createWarroomServer({
     port: 0,
@@ -88,7 +88,7 @@ test('Phase 1: single-service hosts web-next/dist on /, /legacy fallback, MIME/c
     const info = await srv.start();
     const { port } = info;
 
-    // 1. GET / serves built web-next/dist/index.html with no-store
+    // 1. GET / serves built web/dist/index.html with no-store
     const rootRes = await rawHttpRequest({ port, reqPath: '/' });
     assert.equal(rootRes.statusCode, 200);
     assert.match(String(rootRes.headers['content-type'] || ''), /text\/html/);
@@ -111,7 +111,7 @@ test('Phase 1: single-service hosts web-next/dist on /, /legacy fallback, MIME/c
     assert.match(String(cssRes.headers['content-type'] || ''), /text\/css/);
     assert.match(String(cssRes.headers['cache-control'] || ''), /immutable/);
 
-    // 3. GET /legacy serves legacy web/dashboard.html
+    // 3. GET /legacy serves legacy web/legacy/dashboard.html
     const legacyRes = await rawHttpRequest({ port, reqPath: '/legacy' });
     assert.equal(legacyRes.statusCode, 200);
     assert.equal(legacyRes.headers['cache-control'], 'no-store');
@@ -129,7 +129,7 @@ test('Phase 1: single-service hosts web-next/dist on /, /legacy fallback, MIME/c
   }
 });
 
-test('Phase 1: missing web-next/dist falls back cleanly to legacy dashboard on /', async () => {
+test('Phase 1: missing web/dist falls back cleanly to legacy dashboard on /', async () => {
   const { root, memoryDir, outputDir, runtimeDir } = makeTempRoot('warroom-p1-fallback-');
   const emptyDistDir = path.join(root, 'missing-dist');
   const srv = createWarroomServer({
@@ -140,7 +140,7 @@ test('Phase 1: missing web-next/dist falls back cleanly to legacy dashboard on /
     memoryDir,
     outputDir,
     runtimeDir,
-    webNextDistDir: emptyDistDir,
+    webDistDir: emptyDistDir,
     adapters: [
       new StubPushAdapter('codex', async () => ({ ok: true, state: 'completed', parsed: { decision: 'PASS', reason: 'ok', message: '' } })),
     ],

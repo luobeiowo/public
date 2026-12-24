@@ -26,7 +26,7 @@ test('ci.yml defines dual-OS Node 22 matrix, minimal permissions, concurrency, a
   assert.match(raw, /node-version:\s*\[\s*'22'\s*\]/);
   assert.match(raw, /npm run preflight/);
   assert.match(raw, /npm test/);
-  assert.match(raw, /npm --prefix web-next ci/);
+  assert.match(raw, /npm --prefix web ci/);
   assert.match(raw, /npm run lint:web/);
   assert.match(raw, /npm run build:web/);
 });
@@ -42,11 +42,11 @@ test('release.yml defines SemVer tag trigger, gates, clean archive exclusions, S
   assert.match(raw, /node-version:\s*'22'/);
   assert.match(raw, /npm run preflight/);
   assert.match(raw, /npm test/);
-  assert.match(raw, /npm --prefix web-next ci/);
+  assert.match(raw, /npm --prefix web ci/);
   assert.match(raw, /npm run lint:web/);
   assert.match(raw, /npm run build:web/);
   assert.match(raw, /TAG_NAME:\s*\$\{\{\s*github\.ref_name\s*\}\}/);
-  assert.match(raw, /web-next\/dist/);
+  assert.match(raw, /web\/dist/);
   assert.match(raw, /docs\/portable-skills/);
   for (const excluded of ['data', 'memory', 'logs', 'output', 'node_modules', '.git', '*.lnk', 'config/permissions.json']) {
     assert.ok(raw.includes(excluded), `release.yml should explicitly exclude ${excluded}`);

@@ -10,7 +10,7 @@
 
 | 检查项 | 阶段 0 基线 | **阶段 1 复扫结果** | 结论 |
 | :--- | :--- | :--- | :--- |
-| 拟公开源码文件数 | `167` | **`171`** | 已跳过 `data/`、`memory/`、`logs/`、`output/`、`node_modules/`、`web-next/dist/`、`*.lnk`、`__pycache__/` 与二进制资产 |
+| 拟公开源码文件数 | `167` | **`171`** | 已跳过 `data/`、`memory/`、`logs/`、`output/`、`node_modules/`、`web/dist/`、`*.lnk`、`__pycache__/` 与二进制资产 |
 | 高危真实密钥告警 | `0` | **`0`** | ✅ 严格模式退出码 `0`，未发现真实 API Key / Token / 私钥 / 真实手机号泄露 |
 | 测试/占位符提及（非阻断） | `12` | `13` | 均位于 `tests/`、`mock_tests/`、`docs/` 示例占位符（如 `sk-123***cdef`、`sk-moc***-key`、`your-i***.com`） |
 | **运行时代码硬编码个人路径** | `18` 处 | **`0` 处** | ✅ **已全部清零**（原 7 个文件已改用 `os.homedir()`、`process.execPath`、`PROJECT_ROOT` 与环境变量动态推导） |
@@ -43,7 +43,7 @@
 - [x] `*.tmp`、`*.tmp.*`、`*.bak`、`*.corrupt.*`、`.DS_Store`、`Thumbs.db`
 - [x] `__pycache__/`、`作战室体检与测试_20261221/`（仅本地保留，不删除任何文件）
 - [x] `docs/` 下 38 份历史个人验收/复盘报告与旧配置草稿（见下节完整清单）
-- [x] `node_modules/`、`web-next/node_modules/`、`web-next/dist/`
+- [x] `node_modules/`、`web/node_modules/`、`web/dist/`
 - [x] `.env`、`.env.*`、`*.key`、`*.pem`、`*.pfx`、`*.p12`
 
 ---
