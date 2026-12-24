@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "人机工作室",
+  "productName": "Human-AI Studio",
   "version": "0.1.0",
   "identifier": "io.github.luobeiowo.human-ai-studio",
   "build": {
