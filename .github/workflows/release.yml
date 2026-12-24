@@ -184,7 +184,12 @@ jobs:
           New-Item -ItemType Directory -Force -Path $stageDir, $outDir | Out-Null
 
           Copy-Item 'src-tauri/target/release/human-ai-studio.exe' (Join-Path $stageDir 'human-ai-studio.exe')
-          foreach ($f in @('package.json', 'LICENSE', 'README.md', 'README.en.md', 'CONTRIBUTING.md', 'SECURITY.md', 'start.cmd')) {
+          $runtimeDir = Join-Path $stageDir 'runtime'
+          New-Item -ItemType Directory -Force -Path $runtimeDir | Out-Null
+          $nodeExe = (Get-Command node -ErrorAction Stop).Source
+          Copy-Item $nodeExe (Join-Path $runtimeDir 'node.exe')
+
+          foreach ($f in @('package.json', 'LICENSE', 'THIRD-PARTY-NOTICES.txt', 'README.md', 'README.en.md', 'CONTRIBUTING.md', 'SECURITY.md', 'start.cmd')) {
             if (Test-Path $f) { Copy-Item $f (Join-Path $stageDir $f) }
           }
           foreach ($d in @('server', 'scripts', 'config', 'assets')) {
@@ -233,12 +238,15 @@ jobs:
           OUT_DIR="portable-artifacts"
 
           rm -rf portable-stage "${OUT_DIR}"
-          mkdir -p "${STAGE_DIR}" "${OUT_DIR}"
+          mkdir -p "${STAGE_DIR}" "${STAGE_DIR}/runtime" "${OUT_DIR}"
 
           cp "src-tauri/target/release/human-ai-studio" "${STAGE_DIR}/human-ai-studio"
           chmod +x "${STAGE_DIR}/human-ai-studio"
 
-          for f in package.json LICENSE README.md README.en.md CONTRIBUTING.md SECURITY.md start.sh; do
+          cp -L "$(command -v node)" "${STAGE_DIR}/runtime/node"
+          chmod +x "${STAGE_DIR}/runtime/node"
+
+          for f in package.json LICENSE THIRD-PARTY-NOTICES.txt README.md README.en.md CONTRIBUTING.md SECURITY.md start.sh; do
             if [ -f "$f" ]; then
               cp "$f" "${STAGE_DIR}/$f"
             fi

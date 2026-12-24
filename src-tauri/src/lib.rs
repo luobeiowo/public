@@ -2,7 +2,7 @@ use std::fs::{self, OpenOptions};
 use std::net::{SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -56,16 +56,16 @@ fn resolve_project_root() -> Option<PathBuf> {
         }
     }
 
-    if let Ok(cwd) = std::env::current_dir() {
-        for ancestor in cwd.ancestors() {
+    if let Ok(exe) = std::env::current_exe() {
+        for ancestor in exe.ancestors() {
             if is_warroom_root(ancestor) {
                 return Some(ancestor.to_path_buf());
             }
         }
     }
 
-    if let Ok(exe) = std::env::current_exe() {
-        for ancestor in exe.ancestors() {
+    if let Ok(cwd) = std::env::current_dir() {
+        for ancestor in cwd.ancestors() {
             if is_warroom_root(ancestor) {
                 return Some(ancestor.to_path_buf());
             }
@@ -75,7 +75,18 @@ fn resolve_project_root() -> Option<PathBuf> {
     None
 }
 
-fn resolve_node_bin() -> PathBuf {
+fn resolve_node_bin(project_root: &Path) -> PathBuf {
+    // 1. 最优先使用便携包内置的 Node.js 运行时（免安装零依赖）
+    #[cfg(target_os = "windows")]
+    let bundled = project_root.join("runtime").join("node.exe");
+    #[cfg(not(target_os = "windows"))]
+    let bundled = project_root.join("runtime").join("node");
+
+    if bundled.is_file() {
+        return bundled;
+    }
+
+    // 2. 其次允许用户通过环境变量显式指定
     if let Ok(custom) = std::env::var("WARROOM_NODE_BIN") {
         let p = PathBuf::from(custom.trim());
         if p.is_file() {
@@ -83,6 +94,7 @@ fn resolve_node_bin() -> PathBuf {
         }
     }
 
+    // 3. 非 Windows 平台在 GUI 启动时兜底探测常见安装位置
     #[cfg(not(target_os = "windows"))]
     {
         if let Ok(path_var) = std::env::var("PATH") {
@@ -94,7 +106,6 @@ fn resolve_node_bin() -> PathBuf {
             }
         }
 
-        // macOS Finder / Linux 桌面启动时常不加载 shell PATH，按常见安装位置兜底探测
         let mut candidates: Vec<PathBuf> = vec![
             PathBuf::from("/opt/homebrew/bin/node"),
             PathBuf::from("/usr/local/bin/node"),
@@ -146,7 +157,7 @@ fn spawn_backend(project_root: &Path, port: u16) -> Result<Child, String> {
         .map_err(|e| format!("无法复制日志句柄: {e}"))?;
 
     let script = project_root.join("server").join("web-bridge.mjs");
-    let node_bin = resolve_node_bin();
+    let node_bin = resolve_node_bin(project_root);
     let mut cmd = Command::new(&node_bin);
     cmd.arg(&script)
         .arg("--port")
@@ -161,7 +172,7 @@ fn spawn_backend(project_root: &Path, port: u16) -> Result<Child, String> {
 
     cmd.spawn().map_err(|e| {
         format!(
-            "启动 Node.js 后端失败（{}，请确认已安装 Node.js >= 22.5）: {e}",
+            "启动后端失败（未找到可用 Node.js：{}）。请使用完整便携包或安装 Node.js >= 22.5。原始错误: {e}",
             node_bin.display()
         )
     })
@@ -233,6 +244,52 @@ fn setup_tray(app: &AppHandle, url: String) -> tauri::Result<()> {
     Ok(())
 }
 
+fn encode_data_url_component(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() * 2);
+    for b in input.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{b:02X}"));
+            }
+        }
+    }
+    out
+}
+
+fn escape_html(input: &str) -> String {
+    input
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+fn show_error_page(app: &AppHandle, detail: &str, port: u16) {
+    let safe_detail = escape_html(detail);
+    let html = format!(
+        "<!doctype html><html lang=\"zh-CN\"><head><meta charset=\"utf-8\"><title>人机工作室启动异常</title>\
+        <style>body{{font-family:system-ui,-apple-system,sans-serif;background:#f8f7f4;color:#222;margin:0;padding:48px 24px;}}\
+        .card{{max-width:640px;margin:0 auto;background:#fff;border:1px solid #e5e2dc;border-radius:14px;padding:28px 32px;box-shadow:0 4px 20px rgba(0,0,0,.05);}}\
+        h1{{margin:0 0 12px;font-size:20px;color:#b91c1c;}}p{{line-height:1.6;margin:10px 0;font-size:14px;}}\
+        pre{{background:#f3f2ef;padding:12px 14px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:13px;}}\
+        ul{{padding-left:20px;line-height:1.7;font-size:14px;}}</style></head><body><div class=\"card\">\
+        <h1>人机工作室后端未能启动（端口 {port}）</h1>\
+        <p>桌面窗口已打开，但本地服务未能就绪，因此未跳转至 <code>127.0.0.1:{port}</code>。</p>\
+        <pre>{safe_detail}</pre>\
+        <ul><li>请确认已完整解压便携压缩包（包含 <code>server/</code>、<code>web/</code> 与 <code>runtime/</code>），不要在压缩包预览中直接双击运行。</li>\
+        <li>如使用源码运行，请确认已安装 <strong>Node.js &gt;= 22.5.0</strong>。</li>\
+        <li>详细日志位于项目目录的 <code>logs/web-bridge.log</code>。</li></ul></div></body></html>"
+    );
+    let data_url = format!(
+        "data:text/html;charset=utf-8,{}",
+        encode_data_url_component(&html)
+    );
+    navigate_and_show(app, &data_url);
+}
+
 fn navigate_and_show(app: &AppHandle, url: &str) {
     if let Some(window) = app.get_webview_window("main") {
         if let Ok(parsed) = url.parse() {
@@ -256,6 +313,8 @@ pub fn run() {
             let handle = app.handle().clone();
             let _ = setup_tray(&handle, url_for_tray.clone());
 
+            let startup_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+
             if !is_port_open(port) {
                 match resolve_project_root() {
                     Some(root) => match spawn_backend(&root, port) {
@@ -268,28 +327,51 @@ pub fn run() {
                         }
                         Err(err) => {
                             eprintln!("[Tauri] {err}");
+                            if let Ok(mut e) = startup_error.lock() {
+                                *e = Some(err);
+                            }
                         }
                     },
                     None => {
-                        eprintln!(
-                            "[Tauri] 未定位到 server/web-bridge.mjs，请将 WARROOM_ROOT 指向项目根目录"
-                        );
+                        let msg = "未在当前目录或父目录找到 server/web-bridge.mjs。请完整解压便携包后再双击运行，或通过 WARROOM_ROOT 指定项目目录。".to_string();
+                        eprintln!("[Tauri] {msg}");
+                        if let Ok(mut e) = startup_error.lock() {
+                            *e = Some(msg);
+                        }
                     }
                 }
             }
 
             let wait_handle = handle.clone();
             let target_url = url_for_setup.clone();
+            let err_ref = startup_error.clone();
             thread::spawn(move || {
+                let immediate_err = err_ref.lock().ok().and_then(|g| g.clone());
+                if let Some(err_msg) = immediate_err {
+                    show_error_page(&wait_handle, &err_msg, port);
+                    return;
+                }
+
                 let start = Instant::now();
-                let timeout = Duration::from_secs(10);
+                let timeout = Duration::from_secs(12);
+                let mut ready = false;
                 while start.elapsed() < timeout {
                     if is_port_open(port) {
+                        ready = true;
                         break;
                     }
                     thread::sleep(Duration::from_millis(150));
                 }
-                navigate_and_show(&wait_handle, &target_url);
+
+                if ready {
+                    navigate_and_show(&wait_handle, &target_url);
+                } else {
+                    show_error_page(
+                        &wait_handle,
+                        "等待本地服务启动超时（12 秒）。请检查端口是否被占用或查看 logs/web-bridge.log。",
+                        port,
+                    );
+                }
             });
 
             Ok(())

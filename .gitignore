@@ -2,6 +2,7 @@
 /data/
 /memory/
 /logs/
+/runtime/
 /config/permissions.json
 
 # Dependencies & build outputs

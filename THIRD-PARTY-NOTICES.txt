@@ -1,0 +1,10 @@
+Human-AI Studio - Third-Party Runtime Notices
+=============================================
+
+The portable desktop bundles produced by GitHub Releases include the following
+third-party runtime component so users can launch the application without a
+pre-installed Node.js environment:
+
+1. Node.js Runtime (`runtime/node.exe` on Windows, `runtime/node` on Linux/macOS)
+   - Project: https://nodejs.org/
+   - License: MIT License (https://github.com/nodejs/node/blob/main/LICENSE)

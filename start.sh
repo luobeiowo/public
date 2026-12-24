@@ -4,12 +4,16 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-if ! command -v node >/dev/null 2>&1; then
+if [ -x "$SCRIPT_DIR/runtime/node" ]; then
+  NODE_BIN="$SCRIPT_DIR/runtime/node"
+elif command -v node >/dev/null 2>&1; then
+  NODE_BIN="$(command -v node)"
+else
   echo "Error: Node.js is not installed or not in PATH. Please install Node.js >= 22." >&2
   exit 1
 fi
 
-NODE_RAW_VERSION="$(node -v)"
+NODE_RAW_VERSION="$("$NODE_BIN" -v)"
 NODE_MAJOR="${NODE_RAW_VERSION#v}"
 NODE_MAJOR="${NODE_MAJOR%%.*}"
 
@@ -30,4 +34,4 @@ if [ ! -f "$SCRIPT_DIR/web/dist/index.html" ] && [ -f "$SCRIPT_DIR/web/package.j
   npm --prefix "$SCRIPT_DIR/web" run build
 fi
 
-exec node "$SCRIPT_DIR/server/web-bridge.mjs" "$@"
+exec "$NODE_BIN" "$SCRIPT_DIR/server/web-bridge.mjs" "$@"
