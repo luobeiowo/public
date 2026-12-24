@@ -179,6 +179,9 @@ for (const { fullPath, relPosix } of files) {
       let m;
       while ((m = re.exec(line)) !== null) {
         const hit = m[0];
+        if (name === 'EMAIL' && /@\d+x\.(png|jpe?g|webp|svg|ico|icns)$/i.test(hit)) {
+          continue;
+        }
         const entry = {
           file: relPosix,
           line: lineNo,
