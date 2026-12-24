@@ -55,7 +55,7 @@ jobs:
           rm -rf release-stage "${OUT_DIR}"
           mkdir -p "${STAGE_DIR}" "${OUT_DIR}"
 
-          for f in package.json LICENSE README.md README.en.md CONTRIBUTING.md SECURITY.md start.sh; do
+          for f in package.json LICENSE README.md README.en.md CONTRIBUTING.md SECURITY.md start.sh start.cmd; do
             if [ -f "$f" ]; then
               cp "$f" "${STAGE_DIR}/$f"
             fi
