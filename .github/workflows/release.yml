@@ -116,7 +116,7 @@ jobs:
             release-artifacts/SHA256SUMS.txt
 
   desktop-release:
-    name: Build & Attach Desktop (${{ matrix.label }})
+    name: Build & Attach Portable Bundle (${{ matrix.label }})
     needs: release
     runs-on: ${{ matrix.os }}
     strategy:
@@ -125,20 +125,10 @@ jobs:
         include:
           - label: windows
             os: windows-latest
-            tauri_args: ''
-            asset_glob: |
-              src-tauri/target/release/bundle/msi/*.msi
-              src-tauri/target/release/bundle/nsis/*.exe
           - label: linux
             os: ubuntu-latest
-            tauri_args: '--bundles deb'
-            asset_glob: |
-              src-tauri/target/release/bundle/deb/*.deb
           - label: macos
             os: macos-latest
-            tauri_args: '--bundles dmg'
-            asset_glob: |
-              src-tauri/target/release/bundle/dmg/*.dmg
 
     steps:
       - name: Checkout repository
@@ -175,10 +165,136 @@ jobs:
       - name: Generate cross-platform Tauri icons
         run: npm run tauri:icons
 
-      - name: Build Tauri 2 desktop installer
-        run: npx --yes @tauri-apps/cli@2 build ${{ matrix.tauri_args }}
+      - name: Build Tauri 2 desktop binary
+        run: npx --yes @tauri-apps/cli@2 build --no-bundle
 
-      - name: Attach desktop installers to GitHub Release
+      - name: Assemble all-in-one portable bundle (Windows)
+        if: matrix.label == 'windows'
+        shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pkgName = "human-ai-studio-$env:TAG_NAME-windows-portable"
+          $stageDir = Join-Path 'portable-stage' $pkgName
+          $outDir = 'portable-artifacts'
+
+          if (Test-Path 'portable-stage') { Remove-Item -Recurse -Force 'portable-stage' }
+          if (Test-Path $outDir) { Remove-Item -Recurse -Force $outDir }
+          New-Item -ItemType Directory -Force -Path $stageDir, $outDir | Out-Null
+
+          Copy-Item 'src-tauri/target/release/human-ai-studio.exe' (Join-Path $stageDir 'human-ai-studio.exe')
+          foreach ($f in @('package.json', 'LICENSE', 'README.md', 'README.en.md', 'CONTRIBUTING.md', 'SECURITY.md', 'start.cmd')) {
+            if (Test-Path $f) { Copy-Item $f (Join-Path $stageDir $f) }
+          }
+          foreach ($d in @('server', 'scripts', 'config', 'assets')) {
+            if (Test-Path $d) { Copy-Item -Recurse $d (Join-Path $stageDir $d) }
+          }
+
+          $docsDir = Join-Path $stageDir 'docs'
+          New-Item -ItemType Directory -Force -Path $docsDir | Out-Null
+          foreach ($df in @('docs/OSS_ROADMAP.md', 'docs/github-release-checklist.md', 'docs/TAURI_DESKTOP.md')) {
+            if (Test-Path $df) { Copy-Item $df (Join-Path $stageDir $df) }
+          }
+          foreach ($dd in @('docs/portable-skills', 'docs/assets')) {
+            if (Test-Path $dd) { Copy-Item -Recurse $dd (Join-Path $stageDir $dd) }
+          }
+
+          $webDir = Join-Path $stageDir 'web'
+          New-Item -ItemType Directory -Force -Path $webDir | Out-Null
+          Copy-Item -Recurse 'web/dist' (Join-Path $webDir 'dist')
+          Copy-Item 'web/package.json' (Join-Path $webDir 'package.json')
+          if (Test-Path 'web/legacy') {
+            Copy-Item -Recurse 'web/legacy' (Join-Path $webDir 'legacy')
+          }
+
+          foreach ($drop in @('data', 'memory', 'logs', 'output', 'node_modules', 'web/node_modules', '.git', 'config/permissions.json')) {
+            $p = Join-Path $stageDir $drop
+            if (Test-Path $p) { Remove-Item -Recurse -Force $p }
+          }
+          Get-ChildItem -Path $stageDir -Recurse -File -Include '*.lnk', '*.key', '*.pem', '*.db', '*.log' | Remove-Item -Force
+
+          $zipPath = Join-Path $outDir "$pkgName.zip"
+          Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal
+          $hash = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $pkgName.zip" | Set-Content -Encoding ascii (Join-Path $outDir "$pkgName.zip.sha256")
+          Get-Content (Join-Path $outDir "$pkgName.zip.sha256")
+
+      - name: Assemble all-in-one portable bundle (Linux / macOS)
+        if: matrix.label != 'windows'
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          PLATFORM_LABEL: ${{ matrix.label }}
+        run: |
+          set -euo pipefail
+          PKG_NAME="human-ai-studio-${TAG_NAME}-${PLATFORM_LABEL}-portable"
+          STAGE_DIR="portable-stage/${PKG_NAME}"
+          OUT_DIR="portable-artifacts"
+
+          rm -rf portable-stage "${OUT_DIR}"
+          mkdir -p "${STAGE_DIR}" "${OUT_DIR}"
+
+          cp "src-tauri/target/release/human-ai-studio" "${STAGE_DIR}/human-ai-studio"
+          chmod +x "${STAGE_DIR}/human-ai-studio"
+
+          for f in package.json LICENSE README.md README.en.md CONTRIBUTING.md SECURITY.md start.sh; do
+            if [ -f "$f" ]; then
+              cp "$f" "${STAGE_DIR}/$f"
+            fi
+          done
+          if [ -f "${STAGE_DIR}/start.sh" ]; then
+            chmod +x "${STAGE_DIR}/start.sh"
+          fi
+
+          for d in server scripts config assets; do
+            if [ -d "$d" ]; then
+              cp -R "$d" "${STAGE_DIR}/$d"
+            fi
+          done
+
+          mkdir -p "${STAGE_DIR}/docs"
+          for df in docs/OSS_ROADMAP.md docs/github-release-checklist.md docs/TAURI_DESKTOP.md; do
+            if [ -f "$df" ]; then
+              cp "$df" "${STAGE_DIR}/${df}"
+            fi
+          done
+          for dd in docs/portable-skills docs/assets; do
+            if [ -d "$dd" ]; then
+              cp -R "$dd" "${STAGE_DIR}/${dd}"
+            fi
+          done
+
+          mkdir -p "${STAGE_DIR}/web"
+          cp -R web/dist "${STAGE_DIR}/web/dist"
+          cp web/package.json "${STAGE_DIR}/web/package.json"
+          if [ -d "web/legacy" ]; then
+            cp -R web/legacy "${STAGE_DIR}/web/legacy"
+          fi
+
+          rm -rf \
+            "${STAGE_DIR}/data" \
+            "${STAGE_DIR}/memory" \
+            "${STAGE_DIR}/logs" \
+            "${STAGE_DIR}/output" \
+            "${STAGE_DIR}/node_modules" \
+            "${STAGE_DIR}/web/node_modules" \
+            "${STAGE_DIR}/.git" \
+            "${STAGE_DIR}/config/permissions.json"
+          find "${STAGE_DIR}" -type f \( -name '*.lnk' -o -name '*.key' -o -name '*.pem' -o -name '*.db' -o -name '*.log' \) -delete
+
+          tar -czf "${OUT_DIR}/${PKG_NAME}.tar.gz" -C portable-stage "${PKG_NAME}"
+          if command -v sha256sum >/dev/null 2>&1; then
+            (cd "${OUT_DIR}" && sha256sum "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
+          else
+            (cd "${OUT_DIR}" && shasum -a 256 "${PKG_NAME}.tar.gz" > "${PKG_NAME}.tar.gz.sha256")
+          fi
+          cat "${OUT_DIR}/${PKG_NAME}.tar.gz.sha256"
+
+      - name: Attach portable bundles to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: ${{ matrix.asset_glob }}
+          files: |
+            portable-artifacts/*.zip
+            portable-artifacts/*.tar.gz
+            portable-artifacts/*.sha256
