@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
 import {
   ClipboardList,
   Pin,
@@ -23,6 +24,8 @@ export function BlackboardPanel({ blackboard, onRefresh }: BlackboardPanelProps)
   const [pinInput, setPinInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const clearNotice = useCallback(() => setNotice(null), [])
+  useAutoClearNotice(notice, clearNotice)
 
   const goalValue = goalDraft ?? blackboard?.goal ?? ''
 

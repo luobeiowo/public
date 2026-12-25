@@ -77,7 +77,7 @@ export function createAuthRoutes(ctx) {
         return true;
       }
       const topic = String(body.topic || 'general').trim() || 'general';
-      const cmdRes = await executeHumanCommand(parsed, { topic });
+      const cmdRes = await executeHumanCommand(parsed, { topic, taskId: body.taskId });
       sendJson(res, cmdRes.ok ? 200 : 400, cmdRes);
       return true;
     }
@@ -170,7 +170,8 @@ export function createAuthRoutes(ctx) {
           const runPromise = triggerBossOrchestration({
             rawText: grantNotice,
             chatMode: 'mention',
-            body,
+            targetAgent,
+            body: { ...body, taskId: cleanTaskId },
           });
           if (body.wait === true) await runPromise;
           else void runPromise;

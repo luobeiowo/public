@@ -50,6 +50,7 @@ export interface TaskArtifact {
 
 export interface TaskItem {
   id: number
+  pipeline_template?: string
   title: string
   description: string
   status: string
@@ -112,6 +113,7 @@ export interface UnverifiedOutputItem {
 
 export interface ChannelFaultItem {
   id: string
+  task_id?: string
   agent_id: string
   error_code: string
   error: string
@@ -158,10 +160,13 @@ export interface WarroomState {
     circuitBreaker?: {
       emergencyStopped: boolean
       emergencyReason: string
+      budgetId?: string
+      limits?: { maxCallsPerTask: number; maxTotalTokens: number; maxBudgetUsd: number }
       task?: {
         calls: number
         totalTokens: number
         costUsd: number
+        unpricedCalls?: number
       }
     }
     grants?: GrantItem[]
@@ -171,6 +176,7 @@ export interface WarroomState {
     warroomRoot?: string
     workspaceDirs?: string[]
     convergenceNotice?: {
+      topic?: string
       reason: string
       message: string
     } | null

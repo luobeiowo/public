@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
+import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
 import {
   ShieldCheck,
   ShieldAlert,
@@ -15,7 +16,7 @@ import { apiPost } from '../lib/api'
 import { formatRemain, getAvatarColor, joinWorkspacePath, shortDirName } from '../lib/format'
 import { AvatarBadge } from './AvatarBadge'
 import { FolderBrowserModal } from './FolderBrowserModal'
-import type { AdapterRosterItem, ApprovalCard, GrantItem, RealAgent } from '../types/warroom'
+import type { AdapterRosterItem, ApprovalCard, GrantItem, RealAgent, WarroomState } from '../types/warroom'
 
 interface AuthCenterPanelProps {
   roster: AdapterRosterItem[]
@@ -25,6 +26,7 @@ interface AuthCenterPanelProps {
   workspaceRoot: string
   workspaceDirs?: string[]
   emergencyStopped: boolean
+  budget?: NonNullable<WarroomState['kernel']>['circuitBreaker']
   emergencyReason: string
   onEmergencyStop: () => Promise<void>
   onRefresh: () => Promise<void>
@@ -77,6 +79,7 @@ export function AuthCenterPanel({
   workspaceRoot,
   workspaceDirs = [],
   emergencyStopped,
+  budget,
   emergencyReason,
   onEmergencyStop,
   onRefresh,
@@ -90,6 +93,8 @@ export function AuthCenterPanel({
   const [autoWake, setAutoWake] = useState(false)
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const clearNotice = useCallback(() => setNotice(null), [])
+  useAutoClearNotice(notice, clearNotice)
   const [nowMs, setNowMs] = useState(() => Date.now())
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false)
   const [pickingFolder, setPickingFolder] = useState(false)
@@ -402,6 +407,21 @@ export function AuthCenterPanel({
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
+        {budget?.task && budget.task.calls > 0 && (
+          <div className="rounded-xl border border-stone-200 bg-white px-4 py-3 text-xs text-stone-600 space-y-1.5">
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              <strong className="text-stone-800">
+                {/^[0-9]+$/.test(budget.budgetId ?? '') ? `任务 #${budget.budgetId} 累计` : '本轮聊天'}
+              </strong>
+              <span>调用 {budget.task.calls} / {budget.limits?.maxCallsPerTask ?? '—'}</span>
+              <span>Token {budget.task.totalTokens} / {budget.limits?.maxTotalTokens ?? '—'}</span>
+              <span>已知费用 ${budget.task.costUsd.toFixed(4)} / ${budget.limits?.maxBudgetUsd ?? '—'}</span>
+            </div>
+            {Boolean(budget.task.unpricedCalls) && (
+              <p className="text-amber-700">{budget.task.unpricedCalls} 次调用未返回美元金额，费用上限只覆盖已知费用。</p>
+            )}
+          </div>
+        )}
         {/* 急停状态警告条 */}
         {emergencyStopped && (
           <div className="p-4 rounded-2xl bg-rose-50 border border-rose-200 flex items-center justify-between gap-4">

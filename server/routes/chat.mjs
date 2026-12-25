@@ -35,7 +35,6 @@ export function createChatRoutes(ctx) {
     triggerBossOrchestration,
     broadcastEvent,
     broadcastLegacyState,
-    getLastConvergenceNotice,
   } = ctx;
 
   return async function handleChatRoute(req, res, url) {
@@ -44,7 +43,7 @@ export function createChatRoutes(ctx) {
       const topic = topicParam !== null && topicParam.trim() !== '' ? topicParam.trim() : null;
       const beforeRaw = url.searchParams.get('before_seq_id');
       const beforeSeqId = beforeRaw !== null && beforeRaw.trim() !== '' ? Number(beforeRaw) : null;
-      const limitRaw = Number(url.searchParams.get('limit'));
+      const limitRaw = Number(url.searchParams.get('limit')?.trim() || 40);
       const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 40;
 
       const where = [];
@@ -94,7 +93,7 @@ export function createChatRoutes(ctx) {
           return true;
         }
         const topic = String(body.topic || 'general').trim() || 'general';
-        const cmdRes = await executeHumanCommand(parsed, { topic });
+        const cmdRes = await executeHumanCommand(parsed, { topic, taskId: body.taskId });
         sendJson(res, cmdRes.ok ? 200 : 400, { ...cmdRes, executedCommand: parsed.command });
         return true;
       }
@@ -123,13 +122,16 @@ export function createChatRoutes(ctx) {
         }
         const runPromise = triggerBossOrchestration({ rawText, chatMode, body: { ...body, topic } });
         if (body.wait === true) {
-          await runPromise;
+          const turn = await runPromise;
+          const verdict = chatMode === 'cross-review' ? turn.reviewVerdict || 'failed' : null;
           sendJson(res, 200, {
             ...result,
+            ...(verdict ? { verdict, ok: verdict === 'approved' } : {}),
+            ...(verdict && verdict !== 'approved' ? { error: turn.notice?.message || '互审已取消' } : {}),
             orchestrated: true,
             chatMode,
-            kernel: orchestrator.getRoomSnapshot('default'),
-            convergenceNotice: getLastConvergenceNotice(),
+            kernel: orchestrator.getRoomSnapshot(turn.budgetId),
+            convergenceNotice: turn.notice,
           });
           return true;
         }

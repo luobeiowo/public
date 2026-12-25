@@ -15,7 +15,7 @@ export function createTasksRoutes(ctx) {
     triggerTaskStageHandoff,
     broadcastEvent,
     broadcastLegacyState,
-    getLastConvergenceNotice,
+    authenticateHumanControl,
   } = ctx;
 
   return async function handleTasksRoute(req, res, url) {
@@ -48,16 +48,17 @@ export function createTasksRoutes(ctx) {
         const runPromise = triggerBossOrchestration({
           rawText: result.notice_message.content,
           chatMode: dispatchMode,
-          body,
+          body: { ...body, taskId: String(result.task.id) },
+          targetAgent: hasExplicitAssignee ? result.task.assignee : null,
         });
         if (body.wait === true) {
-          await runPromise;
+          const turn = await runPromise;
           sendJson(res, 200, {
             ...result,
             orchestrated: true,
             dispatchMode,
-            kernel: orchestrator.getRoomSnapshot('default'),
-            convergenceNotice: getLastConvergenceNotice(),
+            kernel: orchestrator.getRoomSnapshot(String(result.task.id)),
+            convergenceNotice: turn.notice,
           });
           return true;
         }
@@ -83,6 +84,11 @@ export function createTasksRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/task/update') {
+      const auth = authenticateHumanControl(req, url);
+      if (!auth.ok) {
+        sendJson(res, 403, auth);
+        return true;
+      }
       const body = await readJsonBody(req);
       const result = await handleToolCall(db, body.sender || 'boss', 'warroom_task_update', {
         as_agent: body.sender || 'boss',
@@ -91,12 +97,16 @@ export function createTasksRoutes(ctx) {
         result_summary: body.result_summary,
         review_comment: body.review_comment,
         active_writer: body.active_writer,
-        force: Boolean(body.force),
-      });
+        force: body.force === true,
+      }, { authenticatedHuman: auth.authenticated === true });
+      if (!result.ok) {
+        sendJson(res, result.conflict ? 409 : 400, { ...result, error: result.error || result.message });
+        return true;
+      }
       if (body.action === 'complete' && result?.ok && result?.task?.status === 'done') {
-        attachmentResolver.clearTaskDeliveries(body.task_id);
+        attachmentResolver.clearTaskDeliveries(result.task.id);
         await grantManager.revokeTaskGrants({
-          taskId: String(body.task_id),
+          taskId: String(result.task.id),
           reason: 'task_completed',
           actorType: 'system',
           actorId: 'warroom-task',
@@ -115,7 +125,7 @@ export function createTasksRoutes(ctx) {
       if (body.autoHandoff !== false && ['submit_for_review', 'request_changes'].includes(body.action)) {
         handoff = await triggerTaskStageHandoff({
           actor: body.sender || 'boss',
-          taskId: body.task_id,
+          taskId: result.task.id,
           action: body.action,
           taskUpdateRes: result,
           wait: body.wait === true,

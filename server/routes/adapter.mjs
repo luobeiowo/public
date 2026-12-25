@@ -1,6 +1,7 @@
 import { parseCommanderCommand } from '../core/command-parser.mjs';
 import { verifyLoopbackRequest } from '../core/control-auth.mjs';
 import { handleToolCall } from '../tools.mjs';
+import { listTaskArtifacts } from '../agent-tools.mjs';
 
 export function createAdapterRoutes(ctx) {
   const {
@@ -20,6 +21,8 @@ export function createAdapterRoutes(ctx) {
     broadcastEvent,
     broadcastLegacyState,
     syncKernelTurnToDb,
+    reportOrchestrationFailure,
+    getTurnEpoch,
     triggerTaskStageHandoff,
   } = ctx;
 
@@ -203,14 +206,16 @@ export function createAdapterRoutes(ctx) {
       }
 
       let taskUpdateRes = null;
+      let handoff = { triggered: false };
       const rawTaskId = Number(body.task_id);
       const taskAction = String(body.task_action || '').trim();
-      if (Number.isInteger(rawTaskId) && rawTaskId > 0 && ['claim', 'submit_for_review', 'complete'].includes(taskAction)) {
+      if (Number.isInteger(rawTaskId) && rawTaskId > 0 && ['claim', 'submit_for_review', 'approve', 'request_changes', 'complete'].includes(taskAction)) {
         taskUpdateRes = await handleToolCall(db, agentId, 'warroom_task_update', {
           as_agent: agentId,
           task_id: rawTaskId,
           action: taskAction,
           result_summary: body.result_summary ? String(body.result_summary) : undefined,
+          review_comment: body.review_comment ? String(body.review_comment) : undefined,
         });
         if (taskAction === 'complete' && taskUpdateRes?.ok && taskUpdateRes?.task?.status === 'done') {
           attachmentResolver.clearTaskDeliveries(rawTaskId);
@@ -222,11 +227,12 @@ export function createAdapterRoutes(ctx) {
           });
         }
         if (taskUpdateRes?.ok && ['submit_for_review', 'request_changes'].includes(taskAction) && body.auto_handoff !== false) {
-          void triggerTaskStageHandoff({
+          handoff = await triggerTaskStageHandoff({
             actor: agentId,
             taskId: rawTaskId,
             action: taskAction,
             taskUpdateRes,
+            wait: body.wait === true,
           });
         }
       }
@@ -244,17 +250,27 @@ export function createAdapterRoutes(ctx) {
       if (postRes?.ok && postRes?.message) {
         broadcastEvent('message:new', { message: postRes.message });
       }
+      if (taskUpdateRes?.ok) {
+        broadcastEvent('task:update', { task: { ...taskUpdateRes.task, artifacts: listTaskArtifacts(rawTaskId) } });
+        if (taskUpdateRes.notice_message) broadcastEvent('message:new', { message: taskUpdateRes.notice_message });
+      }
 
       const hasMention = /@all\b|@(全体成员|所有人|全体)|@[a-zA-Z0-9_\u4e00-\u9fa5-]+/.test(content);
       const shouldNotifyPeers = body.notify_peers !== false && hasMention;
 
       if (shouldNotifyPeers) {
         broadcastLegacyState();
+        const epoch = getTurnEpoch();
+        const peerId = `peer_${postRes?.message?.id ?? Date.now()}`;
+        const linkedTask = Number.isSafeInteger(rawTaskId) && rawTaskId > 0
+          ? db.prepare("SELECT id FROM tasks WHERE id = ? AND status != 'done' AND (assignee = ? OR reviewer = ?)").get(rawTaskId, agentId, agentId)
+          : null;
+        const peerTaskId = linkedTask ? String(linkedTask.id) : 'default';
         const runPeers = async () => {
           const ownedInflightKeys = new Set();
           try {
             const progressHook = ({ phase, target, turnRes }) => {
-              const key = `turn_${target}`;
+              const key = `${peerId}_${target}`;
               if (phase === 'starting') {
                 ownedInflightKeys.add(key);
                 inflight.set(key, {
@@ -268,7 +284,7 @@ export function createAdapterRoutes(ctx) {
               } else if (phase === 'finished') {
                 inflight.delete(key);
                 ownedInflightKeys.delete(key);
-                syncKernelTurnToDb(turnRes);
+                syncKernelTurnToDb(turnRes, epoch);
                 broadcastEvent('inflight:update', { inflight: Array.from(inflight.values()) });
               }
               broadcastLegacyState();
@@ -276,8 +292,10 @@ export function createAdapterRoutes(ctx) {
             await orchestrator.runMentionTurn({
               content,
               sender: agentId,
-              taskId: 'default',
-              budgetId: `peer_${Date.now()}`,
+              skipAgent: handoff.target,
+              topic,
+              taskId: peerTaskId,
+              budgetId: peerTaskId === 'default' ? peerId : peerTaskId,
               actorType: 'agent',
               actorId: agentId,
               authenticated: false,
@@ -290,8 +308,9 @@ export function createAdapterRoutes(ctx) {
             broadcastLegacyState();
           }
         };
-        if (body.wait === true) await runPeers();
-        else void runPeers();
+        const pending = runPeers().catch(error =>
+          reportOrchestrationFailure(error, { action: 'peer', taskId: peerTaskId, topic, epoch }));
+        if (body.wait === true) await pending;
       } else {
         chatHistory.appendMessage({
           sender: agentId,
@@ -308,6 +327,7 @@ export function createAdapterRoutes(ctx) {
         agent_id: agentId,
         message: postRes?.message || null,
         task_update: taskUpdateRes,
+        handoff,
         notified_peers: shouldNotifyPeers,
       });
       return true;

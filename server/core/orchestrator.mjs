@@ -328,6 +328,7 @@ export function createRoomOrchestrator({
   const adapterMap = new Map();
   const adapterOnlineMap = new Map();
   const faultBackoffUntil = new Map();
+  let nextSpeaker = null;
   for (const [id, adapter] of Object.entries(adapters || {})) {
     if (adapter) {
       const k = String(id).toLowerCase();
@@ -533,6 +534,9 @@ export function createRoomOrchestrator({
       let lastBlockedOps = null;
 
       for (let hop = 0; hop <= MAX_READ_HOPS; hop++) {
+        if (abortSignal?.aborted) {
+          return { ok: false, agentId: cleanAgent, state: 'cancelled', aborted: true, errorCode: 'ABORTED' };
+        }
         const currentContext =
           readFeedbackHistory.length > 0
             ? { ...baseContext, prompt: `${basePrompt}\n\n${readFeedbackHistory.join('\n\n')}` }
@@ -542,7 +546,7 @@ export function createRoomOrchestrator({
       parsed = res?.parsed || null;
       modelId = res?.model || modelId;
 
-      if (hop === 0 && resolvedAttachments && res?.errorCode !== 'PULL_ADAPTER_OFFLINE') {
+      if (hop === 0 && resolvedAttachments && res?.ok && !abortSignal?.aborted) {
         resolvedAttachments.commitDeliveries();
       }
 
@@ -605,6 +609,7 @@ export function createRoomOrchestrator({
         const faultMsg = res?.error || '通道运行异常';
         const channelFault = chatHistory?.recordChannelFault({
           agentId: cleanAgent,
+          taskId,
           errorCode: faultCode,
           error: faultMsg,
           state: res?.state || 'failed',
@@ -637,6 +642,7 @@ export function createRoomOrchestrator({
       }
 
       faultBackoffUntil.delete(cleanAgent);
+      chatHistory?.clearAgentFaults?.(cleanAgent);
 
       if (parsed.decision === 'PASS') {
         break;
@@ -854,6 +860,8 @@ export function createRoomOrchestrator({
    */
   const runMentionTurn = async ({
     content,
+    targetAgent = null,
+    skipAgent = null,
     sender = 'boss',
     taskId = 'default',
     budgetId = null,
@@ -872,10 +880,15 @@ export function createRoomOrchestrator({
 
     const isDm = typeof topic === 'string' && topic.startsWith('dm:');
     const dmTarget = isDm ? topic.slice(3).trim().toLowerCase() : null;
-    const targets =
-      isDm && dmTarget && adapterMap.has(dmTarget)
-        ? [dmTarget]
-        : extractRegisteredMentions(content, new Set(adapterMap.keys()), [sender, 'boss'], buildDynamicAliases());
+    // 任务通知可能同时包含负责人、审查员及正文中的点名，按当前阶段明确派发。
+    const normalizedTarget = targetAgent ? String(targetAgent).trim().toLowerCase() : null;
+    const normalizedSkip = skipAgent ? String(skipAgent).trim().toLowerCase() : null;
+    const target = normalizedTarget || dmTarget;
+    if (target && !adapterMap.has(target)) {
+      return { ok: false, errorCode: 'ADAPTER_NOT_FOUND', error: `成员 ${target} 不可用`, results: [] };
+    }
+    const targets = target ? [target]
+      : extractRegisteredMentions(content, new Set(adapterMap.keys()), [sender, 'boss', normalizedSkip], buildDynamicAliases());
     const breakerTaskId = budgetId || taskId;
     if (circuitBreaker && targets.length > 0) {
       const gate = circuitBreaker.checkBeforeInvoke({ taskId: breakerTaskId, mode: 'mention', round: 1 });
@@ -970,7 +983,7 @@ export function createRoomOrchestrator({
     const author = String(authorAgent || '').trim().toLowerCase();
     const reviewer = String(reviewerAgent || '').trim().toLowerCase();
     const parsedRework = Number(maxReworkRounds);
-    const cappedRework = Number.isFinite(parsedRework) ? Math.max(0, Math.min(2, parsedRework)) : 2;
+    const cappedRework = Number.isFinite(parsedRework) ? Math.max(0, Math.min(2, Math.floor(parsedRework))) : 2;
 
     const authorTurns = [];
     const reviewTurns = [];
@@ -993,6 +1006,10 @@ export function createRoomOrchestrator({
     await refreshAdapterHealth();
     for (const id of [author, reviewer]) {
       const ad = adapterMap.get(id);
+      if (!ad) {
+        return { ok: false, verdict: 'adapter_missing', errorCode: 'ADAPTER_NOT_FOUND',
+          error: `互审成员 ${id} 不可用`, roundsExecuted: 0, authorTurns, reviewTurns, conflicts };
+      }
       if (ad?.mode === 'pull' && !adapterOnlineMap.get(id)) {
         return {
           ok: false,
@@ -1056,14 +1073,10 @@ export function createRoomOrchestrator({
       return { ok: false, verdict: v, roundsExecuted: 0, authorTurns, reviewTurns, conflicts };
     }
 
-    if (cappedRework === 0) {
-      return { ok: true, verdict: 'draft_only', roundsExecuted: 0, authorTurns, reviewTurns, conflicts };
-    }
-
     let latestAuthorMsg = draftTurn.message;
 
-    // 2. Review + bounded rework loop (max 2 rounds)
-    for (let round = 1; round <= cappedRework; round++) {
+    // 初稿也要审查，每次修订后再审一次。
+    for (let round = 1; round <= cappedRework + 1; round++) {
       if (abortSignal?.aborted) {
         verdict = 'cancelled';
         break;
@@ -1107,7 +1120,7 @@ export function createRoomOrchestrator({
       }
 
       // Needs revision
-      if (round === cappedRework) {
+      if (round > cappedRework) {
         verdict = 'max_rework_reached';
         break;
       }
@@ -1144,7 +1157,7 @@ export function createRoomOrchestrator({
     }
 
     return {
-      ok: verdict === 'approved' || verdict === 'max_rework_reached',
+      ok: verdict === 'approved',
       verdict,
       roundsExecuted: reviewTurns.length,
       authorTurns,
@@ -1270,6 +1283,7 @@ export function createRoomOrchestrator({
     const lastSpeakTextByAgent = new Map();
     let lastSpeakerId = null;
     let prevRoundSpeakers = new Set();
+    const participants = new Set();
 
     for (let round = 1; round <= cappedRounds; round++) {
       if (abortSignal?.aborted) {
@@ -1279,36 +1293,32 @@ export function createRoomOrchestrator({
 
       // Stage 1: rank candidates by explicit mention / relevance / online health / fault cooldown
       let candidates;
+      let eligible;
       if (typeof candidateOrderFn === 'function') {
         candidates = candidateOrderFn({ round, content, adapterMap, blackboard });
+        eligible = candidates;
       } else {
         await refreshAdapterHealth();
+        if (abortSignal?.aborted) {
+          convergenceReason = 'aborted';
+          break;
+        }
         const now = Date.now();
-        const online = allIds.filter((id) => {
+        const pool = allIds.filter((id) => {
           const ad = adapterMap.get(id);
-          if (ad?.autoJoinAutonomous === false && !explicitMentions.includes(id)) {
-            return false;
-          }
-          if (ad?.mode === 'pull' && !adapterOnlineMap.get(id) && !explicitMentions.includes(id)) {
-            return false;
-          }
-          return adapterOnlineMap.get(id);
+          if (ad?.autoJoinAutonomous === false && !explicitMentions.includes(id)) return false;
+          return adapterOnlineMap.get(id) && (faultBackoffUntil.get(id) || 0) <= now;
         });
-        const basePool =
-          online.length > 0
-            ? online
-            : allIds.filter((id) => {
-                const ad = adapterMap.get(id);
-                if (ad?.autoJoinAutonomous === false && !explicitMentions.includes(id)) return false;
-                return ad?.mode !== 'pull' || explicitMentions.includes(id);
-              });
-        const healthyPool = basePool.filter((id) => (faultBackoffUntil.get(id) || 0) <= now);
-        const pool = healthyPool.length > 0 ? healthyPool : basePool;
-        const prioritized = [
-          ...explicitMentions.filter((id) => pool.includes(id)),
-          ...pool.filter((id) => !explicitMentions.includes(id)),
-        ];
-        candidates = prioritized.slice(0, Math.max(1, Number(maxSpeakersPerRound) || 4));
+        if (!pool.length) {
+          convergenceReason = 'no_available_agents';
+          break;
+        }
+        eligible = pool;
+        const cap = Math.max(1, Math.floor(Number(maxSpeakersPerRound) || 4));
+        const start = Math.max(0, pool.indexOf(nextSpeaker));
+        candidates = [...pool.slice(start), ...pool.slice(0, start)].slice(0, cap);
+        if (pool.length > cap) nextSpeaker = pool[(start + cap) % pool.length];
+        else nextSpeaker = null;
       }
 
       let speakCount = 0;
@@ -1382,6 +1392,7 @@ export function createRoomOrchestrator({
           previousSpeakText: round >= 2 ? lastSpeakTextByAgent.get(target) || '' : '',
         });
         turns.push(turnRes);
+        participants.add(target);
 
         if (Array.isArray(turnRes?.fileOpsRes?.results) && turnRes.fileOpsRes.results.length > 0) {
           roundHadFileOps = true;
@@ -1420,6 +1431,7 @@ export function createRoomOrchestrator({
       if (convergenceReason === 'circuit_breaker_tripped' || convergenceReason === 'aborted') {
         break;
       }
+      if (eligible.some(id => !participants.has(id))) continue;
       if (round >= 2 && !roundHadFileOps && speakCount === 0 && suppressedCount > 0) {
         convergenceReason = 'single_speaker_converged';
         break;
@@ -1440,6 +1452,7 @@ export function createRoomOrchestrator({
     }
 
     const convergenceMessages = {
+      no_available_agents: '当前没有可接龙的在线成员，请检查成员状态或等待故障冷却结束。',
       all_pass: '✅ 自由群聊已自动收敛：本轮全员 PASS（已阅无异议），交还人类指挥官。',
       single_speaker_converged: '✅ 自由群聊已自动收敛：纯讨论阶段无新增观点/已折叠相似复读，交还人类指挥官。',
       max_rounds_reached: `⏹️ 自由群聊已达单次自动讨论上限（${cappedRounds} 轮），自动收敛交还人类指挥官。`,

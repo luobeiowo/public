@@ -1160,7 +1160,7 @@ export function createWarroomServer(options = {}) {
     writeSseFrame('state', getFullState());
   }
 
-  async function executeHumanCommand(parsedCmd, { topic = 'general' } = {}) {
+  async function executeHumanCommand(parsedCmd, { topic = 'general', taskId = 'default' } = {}) {
     switch (parsedCmd.command) {
       case 'stop': {
         turnEpoch += 1;
@@ -1234,7 +1234,7 @@ export function createWarroomServer(options = {}) {
         void triggerBossOrchestration({
           rawText: note || '请针对当前白板目标进行交叉互审',
           chatMode: 'cross-review',
-          body: { authorAgent, reviewerAgent, topic: 'general' },
+          body: { authorAgent, reviewerAgent, topic: 'general', taskId },
         });
         return { ok: true, started: 'cross-review', authorAgent, reviewerAgent };
       }
@@ -1292,7 +1292,7 @@ export function createWarroomServer(options = {}) {
     }
   }
 
-  function syncKernelTurnToDb(turnResult) {
+  function syncKernelTurnToDb(turnResult, epoch = turnEpoch) {
     if (!turnResult?.ok) return;
     if (turnResult.decision === 'SPEAK' && turnResult.message) {
       let displayContent = turnResult.message.content;
@@ -1329,146 +1329,119 @@ export function createWarroomServer(options = {}) {
             broadcastEvent('message:new', { message: postRes.message });
           }
         })
-        .catch(() => {});
+        .catch(error => reportOrchestrationFailure(error, { action: 'publish', topic: turnResult.message.topic, epoch }));
     }
   }
 
-  const triggerBossOrchestration = ({ rawText, chatMode, body = {} }) => {
-    const turnTopic = String(body.topic || 'general').trim() || 'general';
-    activeTurnController?.abort();
+  // 后台路径不能依赖 HTTP 请求的 try/catch。仅展示通用提示，诊断信息写入脱敏审计。
+  function reportOrchestrationFailure(error, { action, taskId, topic, epoch = turnEpoch }) {
+    try {
+      auditLogger.record({
+        eventType: 'orchestration_failed', actorId: 'web-bridge', taskId, action, outcome: 'failed',
+        details: { name: error?.name, code: error?.code, message: error?.message },
+      });
+    } catch { /* 审计故障不能导致二次拒绝 */ }
+    if (epoch !== turnEpoch) return;
+    lastConvergenceNotice = {
+      reason: 'orchestration_failed', topic,
+      message: '本轮调度失败，请检查通道状态和审计记录后重试。',
+    };
+    broadcastEvent('notice:update', { convergenceNotice: lastConvergenceNotice });
+  }
+
+  const triggerBossOrchestration = ({ rawText, chatMode, body = {}, targetAgent = null }) => {
+    const topic = String(body.topic || 'general').trim() || 'general';
+    const taskId = String(body.taskId ?? '').trim().replace(/^0+(?=\d+$)/, '') || 'default';
+    const epoch = ++turnEpoch;
+    const budgetId = taskId === 'default' ? `turn_${epoch}` : taskId;
     const controller = new AbortController();
+    activeTurnController?.abort();
     activeTurnController = controller;
+    activeTurnTaskId = budgetId;
     lastConvergenceNotice = null;
-    const myEpoch = ++turnEpoch;
-    const turnTaskId = body.taskId ? String(body.taskId) : 'default';
-    const turnBudgetId = `turn_${myEpoch}`;
-    activeTurnTaskId = turnTaskId === 'default' ? turnBudgetId : turnTaskId;
+    const isCurrent = () => epoch === turnEpoch && !controller.signal.aborted;
+    const publishInflight = () => broadcastEvent('inflight:update', { inflight: Array.from(inflight.values()) });
+    const clearBossProgress = () => {
+      for (const key of inflight.keys()) {
+        if (key.startsWith('turn_')) inflight.delete(key);
+      }
+      publishInflight();
+    };
+    clearBossProgress();
+    broadcastEvent('notice:update', { convergenceNotice: null });
 
-    const runAsync = async () => {
-      try {
-        const setBreakerNotice = (code, msg) => {
-          if (myEpoch !== turnEpoch) return;
-          lastConvergenceNotice = {
-            reason: code,
-            message: `🛑 调度触发熔断 (${code})：${msg || '已达限额'}。可打开「🛡️ 授权中心」点击一键复位。`,
-          };
-        };
-
-        const progressHook = ({ phase, target, turnRes }) => {
-          if (phase === 'starting') {
-            inflight.set(`turn_${target}`, {
-              id: `turn_${target}`,
-              target,
-              status: '正在思考...',
-              text: '',
-              startedAt: Date.now(),
-            });
-            broadcastEvent('inflight:update', { inflight: Array.from(inflight.values()) });
-            broadcastLegacyState();
-            return;
-          }
-          if (phase === 'finished') {
-            inflight.delete(`turn_${target}`);
-            syncKernelTurnToDb(turnRes);
-            broadcastEvent('inflight:update', { inflight: Array.from(inflight.values()) });
-            if (turnRes?.channelFault) {
-              broadcastEvent('fault:update', {
-                channel_faults: chatHistory.getRollingWindow({ limit: 40 }).channel_faults || [],
-              });
-            }
-            if (turnRes?.circuitBreakerTripped) {
-              setBreakerNotice(turnRes.errorCode, turnRes.error);
-              broadcastEvent('notice:update', { convergenceNotice: lastConvergenceNotice });
-            } else if (turnRes?.errorCode === 'PULL_ADAPTER_OFFLINE') {
-              lastConvergenceNotice = { reason: 'pull_offline', message: `ℹ️ ${turnRes.error}` };
-              broadcastEvent('notice:update', { convergenceNotice: lastConvergenceNotice });
-            }
-            if (turnRes?.unverifiedOutput) {
-              broadcastState();
-            } else {
-              broadcastLegacyState();
-            }
-          }
-        };
-
-        if (chatMode === 'mention') {
-          const mentionRes = await orchestrator.runMentionTurn({
-            content: rawText,
-            sender: 'boss',
-            taskId: turnTaskId,
-            topic: turnTopic,
-            budgetId: turnBudgetId,
-            actorType: 'human',
-            actorId: 'boss',
-            authenticated: true,
-            onProgress: progressHook,
-            abortSignal: controller.signal,
-          });
-          if (mentionRes?.breakerTripped) {
-            setBreakerNotice(mentionRes.errorCode, mentionRes.error);
-          } else {
-            const breakerHit = (mentionRes.results || []).find((t) => t.circuitBreakerTripped);
-            if (breakerHit) {
-              setBreakerNotice(breakerHit.errorCode, breakerHit.error);
-            } else {
-              const offlineHit = (mentionRes.results || []).find((r) => r.errorCode === 'PULL_ADAPTER_OFFLINE');
-              if (offlineHit && myEpoch === turnEpoch) {
-                lastConvergenceNotice = { reason: 'pull_offline', message: `ℹ️ ${offlineHit.error}` };
-              }
-            }
-          }
-        } else if (chatMode === 'cross-review') {
-          const author = body.authorAgent || 'codex';
-          const reviewer = body.reviewerAgent || 'hakimi';
-          const revRes = await orchestrator.runCrossReview({
-            authorAgent: author,
-            reviewerAgent: reviewer,
-            taskId: turnTaskId,
-            topic: turnTopic,
-            budgetId: turnBudgetId,
-            prompt: rawText,
-            abortSignal: controller.signal,
-          });
-          for (const t of [...(revRes.authorTurns || []), ...(revRes.reviewTurns || [])]) syncKernelTurnToDb(t);
-          if (myEpoch === turnEpoch) {
-            const breakerHit = [...(revRes.authorTurns || []), ...(revRes.reviewTurns || [])].find((t) => t.circuitBreakerTripped);
-            if (breakerHit) setBreakerNotice(breakerHit.errorCode, breakerHit.error);
-            else lastConvergenceNotice = { reason: revRes.verdict, message: `🔍 流水线互审结束 (${revRes.verdict})，共 ${revRes.roundsExecuted} 轮。` };
-          }
-        } else {
-          const autoRes = await orchestrator.runAutonomousTurn({
-            content: rawText,
-            sender: 'boss',
-            taskId: turnTaskId,
-            topic: turnTopic,
-            budgetId: turnBudgetId,
-            maxRounds: body.maxRounds !== undefined ? Number(body.maxRounds) : undefined,
-            actorType: 'human',
-            actorId: 'boss',
-            authenticated: true,
-            onProgress: progressHook,
-            abortSignal: controller.signal,
-          });
-          const breakerHit = (autoRes.turns || []).find((t) => t.circuitBreakerTripped);
-          if (breakerHit) {
-            setBreakerNotice(breakerHit.errorCode, breakerHit.error);
-          } else if (myEpoch === turnEpoch && autoRes.convergenceMessage) {
-            lastConvergenceNotice = { reason: autoRes.convergenceReason, message: autoRes.convergenceMessage };
-          }
+    const progressHook = ({ phase, target, turnRes }) => {
+      if (!isCurrent()) return;
+      const key = `turn_${epoch}_${target}`;
+      if (phase === 'starting') {
+        inflight.set(key, { id: key, target, status: '正在思考...', text: '', startedAt: Date.now() });
+      } else if (phase === 'finished') {
+        inflight.delete(key);
+        syncKernelTurnToDb(turnRes, epoch);
+        if (turnRes?.channelFault) {
+          broadcastEvent('fault:update', { channel_faults: chatHistory.getRollingWindow().channel_faults });
         }
-      } finally {
-        inflight.clear();
-        if (activeTurnController === controller) activeTurnController = null;
-        broadcastEvent('inflight:update', { inflight: [] });
-        broadcastEvent('notice:update', { convergenceNotice: lastConvergenceNotice });
-        broadcastEvent('fault:update', {
-          channel_faults: chatHistory.getRollingWindow({ limit: 40 }).channel_faults || [],
-        });
-        broadcastLegacyState();
+      }
+      publishInflight();
+      if (turnRes?.unverifiedOutput) broadcastState();
+      else broadcastLegacyState();
+    };
+
+    let reviewVerdict = null;
+    const runAsync = async () => {
+      const common = { taskId, budgetId, topic, onProgress: progressHook, abortSignal: controller.signal };
+      let result;
+      if (chatMode === 'cross-review') {
+        const task = taskId === 'default' ? null : db.prepare('SELECT assignee, reviewer FROM tasks WHERE id = ?').get(taskId);
+        const author = body.authorAgent || task?.assignee || (registry.get('codex') ? 'codex' : 'coder');
+        const reviewer = body.reviewerAgent || task?.reviewer || (registry.get('hakimi') ? 'hakimi' : 'reviewer');
+        result = await orchestrator.runCrossReview({ ...common, authorAgent: author, reviewerAgent: reviewer, prompt: rawText });
+        reviewVerdict = result.verdict;
+      } else if (chatMode === 'mention') {
+        result = await orchestrator.runMentionTurn({ ...common, content: rawText, targetAgent });
+      } else {
+        result = await orchestrator.runAutonomousTurn({ ...common, content: rawText, maxRounds: body.maxRounds });
+      }
+      if (!isCurrent()) return;
+      const turns = result.results ?? result.rounds?.flatMap(r => r.turns)
+        ?? [...(result.authorTurns || []), ...(result.reviewTurns || [])];
+      const breaker = result.breakerTripped || (result.verdict === 'circuit_breaker_tripped' && result.errorCode)
+        ? result : turns.find(t => t.circuitBreakerTripped);
+      const offline = turns.find(t => t.errorCode === 'PULL_ADAPTER_OFFLINE');
+      if (breaker) {
+        lastConvergenceNotice = {
+          reason: breaker.errorCode, topic,
+          message: `🛑 调度触发熔断 (${breaker.errorCode})，${breaker.error || '已达限额'}。可在授权中心复位。`,
+        };
+      } else if (chatMode === 'cross-review') {
+        const label = result.ok ? '互审通过' : result.verdict === 'max_rework_reached'
+          ? '已达返工上限，互审未通过，请人工处理' : result.error || '互审未通过';
+        lastConvergenceNotice = { reason: result.verdict, topic, message: `${label}（审查 ${result.roundsExecuted} 轮）` };
+      } else if (offline) {
+        lastConvergenceNotice = { reason: 'pull_offline', topic, message: `ℹ️ ${offline.error}` };
+      } else if (result.convergenceMessage || result.error) {
+        lastConvergenceNotice = { reason: result.convergenceReason || result.errorCode, topic, message: result.convergenceMessage || result.error };
       }
     };
 
-    return runAsync();
+    return runAsync()
+      .catch(error => reportOrchestrationFailure(error, { action: chatMode, taskId, topic, epoch }))
+      .finally(() => {
+        if (!isCurrent()) return;
+        activeTurnController = null;
+        clearBossProgress();
+        broadcastEvent('notice:update', {
+          convergenceNotice: lastConvergenceNotice,
+          circuitBreaker: circuitBreaker.getStatus(budgetId),
+        });
+        broadcastEvent('fault:update', { channel_faults: chatHistory.getRollingWindow().channel_faults });
+        broadcastLegacyState();
+      })
+      .then(() => ({
+        budgetId,
+        notice: isCurrent() ? lastConvergenceNotice : null,
+        reviewVerdict: isCurrent() ? reviewVerdict : 'cancelled',
+      }));
   };
 
   const triggerTaskStageHandoff = async ({ actor, taskId, action, taskUpdateRes, wait = false } = {}) => {
@@ -1498,6 +1471,7 @@ export function createWarroomServer(options = {}) {
     const p = triggerBossOrchestration({
       rawText: taskUpdateRes.notice_message.content,
       chatMode: 'mention',
+      targetAgent: target,
       body: { taskId: String(taskId) },
     });
     if (wait) await p;
@@ -1649,6 +1623,8 @@ export function createWarroomServer(options = {}) {
     broadcastEvent,
     broadcastLegacyState,
     syncKernelTurnToDb,
+    reportOrchestrationFailure,
+    getTurnEpoch: () => turnEpoch,
     triggerBossOrchestration,
     triggerTaskStageHandoff,
     executeHumanCommand,
@@ -1684,7 +1660,6 @@ export function createWarroomServer(options = {}) {
       orchestrator.registerAdapter(adapter);
       return true;
     },
-    getLastConvergenceNotice: () => lastConvergenceNotice,
     setLastConvergenceNotice: (val) => {
       lastConvergenceNotice = val;
     },

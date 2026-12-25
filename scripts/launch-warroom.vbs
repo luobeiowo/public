@@ -1,13 +1,21 @@
-Dim fso, sh, scriptDir, nodeExe, envNode, pathDirs, dir, cand, cmdLine
+Dim fso, sh, scriptDir, projectDir, nodeExe, envNode, pathDirs, dir, cand, cmdLine, errMsg, errTitle
 Set fso = CreateObject("Scripting.FileSystemObject")
 Set sh = CreateObject("WScript.Shell")
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
+projectDir = fso.GetParentFolderName(scriptDir)
 nodeExe = ""
 
-envNode = sh.ExpandEnvironmentStrings("%WARROOM_NODE_EXE%")
-If envNode <> "" And envNode <> "%WARROOM_NODE_EXE%" Then
-  If fso.FileExists(envNode) Then
-    nodeExe = envNode
+cand = fso.BuildPath(projectDir, "runtime\node.exe")
+If fso.FileExists(cand) Then
+  nodeExe = cand
+End If
+
+If nodeExe = "" Then
+  envNode = sh.ExpandEnvironmentStrings("%WARROOM_NODE_EXE%")
+  If envNode <> "" And envNode <> "%WARROOM_NODE_EXE%" Then
+    If fso.FileExists(envNode) Then
+      nodeExe = envNode
+    End If
   End If
 End If
 
@@ -36,7 +44,11 @@ If nodeExe = "" Then
 End If
 
 If nodeExe = "" Then
-  MsgBox "未找到 node.exe。请将 Node.js (>=22.5.0) 加入系统 PATH，或设置环境变量 WARROOM_NODE_EXE 指向 node.exe。", 16, "人机工作室启动失败"
+  errMsg = ChrW(&H672A) & ChrW(&H627E) & ChrW(&H5230) & " node.exe" & vbCrLf & _
+    ChrW(&H8BF7) & ChrW(&H5B89) & ChrW(&H88C5) & " Node.js (>=22.5.0) " & _
+    ChrW(&H6216) & ChrW(&H8BBE) & ChrW(&H7F6E) & " WARROOM_NODE_EXE"
+  errTitle = "Human-AI Studio - " & ChrW(&H542F) & ChrW(&H52A8) & ChrW(&H5931) & ChrW(&H8D25)
+  MsgBox errMsg, 16, errTitle
   WScript.Quit 1
 End If
 

@@ -232,9 +232,16 @@ export function useWarroomStream() {
       es.addEventListener('notice:update', (event) => {
         if (disposed) return
         try {
-          const { convergenceNotice } = JSON.parse((event as MessageEvent).data)
+          const { convergenceNotice, circuitBreaker } = JSON.parse((event as MessageEvent).data)
           setState((prev) =>
-            prev ? { ...prev, kernel: { ...prev.kernel, convergenceNotice: convergenceNotice ?? null } } : prev
+            prev ? {
+              ...prev,
+              kernel: {
+                ...prev.kernel,
+                circuitBreaker: circuitBreaker ?? prev.kernel?.circuitBreaker,
+                convergenceNotice: convergenceNotice ?? null,
+              },
+            } : prev
           )
         } catch {
           // 忽略格式异常的增量事件

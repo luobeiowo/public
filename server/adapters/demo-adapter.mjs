@@ -242,7 +242,7 @@ export class DemoAdapter extends BaseAgentAdapter {
       const durationMs = Date.now() - startedAt;
 
       if (cb) {
-        cb.recordInvocation({ taskId: budgetId, durationMs, inputTokens: 0, outputTokens: 0 });
+        cb.recordInvocation({ taskId: budgetId, durationMs, inputTokens: 0, outputTokens: 0, costUsd: 0 });
       }
       if (!parsed.ok) {
         if (sm) sm.transition(invocationId, 'failed', { reason: 'invalid_output', error: parsed.errorCode });

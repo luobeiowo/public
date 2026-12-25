@@ -272,6 +272,7 @@ export function createCodexJsonlParser() {
         const reasoningOutputTokens = Number(u.reasoning_output_tokens) || 0;
         usage = {
           inputTokens,
+          costUsd: u.cost_usd ?? u.costUsd ?? null,
           cachedInputTokens,
           outputTokens,
           reasoningOutputTokens,
@@ -429,6 +430,7 @@ export class CodexAdapter extends BaseAgentAdapter {
       displayName: options.displayName || 'Codex++',
     });
     this.persona = options.persona || '';
+    this._explicitBinaryPath = Boolean(options.binaryPath);
     this.binaryPath = options.binaryPath || detectCodexBinary();
     this.model = options.model || DEFAULT_CODEX_MODEL;
     this.reasoningEffort = options.reasoningEffort || 'low';
@@ -445,7 +447,18 @@ export class CodexAdapter extends BaseAgentAdapter {
     this.activeInvocations = new Map();
   }
 
+  _ensureBinaryPath() {
+    if (this._explicitBinaryPath) return this.binaryPath;
+    if (this.binaryPath && fs.existsSync(this.binaryPath)) return this.binaryPath;
+    const redetected = detectCodexBinary();
+    if (redetected && fs.existsSync(redetected)) {
+      this.binaryPath = redetected;
+    }
+    return this.binaryPath;
+  }
+
   async healthCheck() {
+    this._ensureBinaryPath();
     if (!fs.existsSync(this.binaryPath)) {
       return { ok: false, agentId: this.agentId, mode: this.mode, error: `未找到 Codex CLI: ${this.binaryPath}` };
     }
@@ -509,6 +522,7 @@ export class CodexAdapter extends BaseAgentAdapter {
         disabledFeatures: this.disabledFeatures,
       });
 
+      this._ensureBinaryPath();
       const startedAt = Date.now();
       const child = this.spawnFn(this.binaryPath, args, {
         cwd: this.sandboxDir,
@@ -759,6 +773,7 @@ const promptText = buildCodexPrompt(context, {
           durationMs: raw.durationMs,
           inputTokens: raw.usage?.inputTokens || 0,
           outputTokens: raw.usage?.outputTokens || 0,
+          costUsd: raw.usage?.costUsd,
         });
       }
 

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
 import {
   KanbanSquare,
   Plus,
@@ -42,6 +43,8 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
   // 通用操作与产物预览状态
   const [busy, setBusy] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const clearNotice = useCallback(() => setNotice(null), [])
+  useAutoClearNotice(notice, clearNotice)
   const [artifactPreview, setArtifactPreview] = useState<{
     taskId: number
     name: string
@@ -93,7 +96,7 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
 
   async function handleUpdateTask(
     taskId: number,
-    action: 'approve' | 'request_changes' | 'complete',
+    action: 'start' | 'submit_for_review' | 'approve' | 'request_changes' | 'complete',
     extra?: { review_comment?: string; force?: boolean }
   ) {
     setBusy(true)
@@ -107,6 +110,8 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
         force: extra?.force ?? false,
       })
       const labelMap = {
+        start: '已开始',
+        submit_for_review: '已提交互评',
         approve: '已批准通过',
         request_changes: '已打回修改',
         complete: '已标记结案',
@@ -300,6 +305,9 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
         ) : (
           <div className="space-y-3">
             {filteredTasks.map((task) => {
+              const needsOverride = task.status !== 'approved' &&
+                !(task.pipeline_template === 'fast' && task.status === 'claimed') &&
+                !(task.pipeline_template === 'review_first' && task.status === 'in_review')
               const st = STATUS_STYLE[task.status] ?? {
                 label: task.status,
                 cls: 'bg-stone-100 text-stone-600',
@@ -335,6 +343,18 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
                     {/* 快捷状态推进按钮 */}
                     {task.status !== 'done' && (
                       <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                        {task.status === 'open' && (
+                          <button disabled={busy} onClick={() => handleUpdateTask(task.id, 'start')}
+                            className="px-2.5 py-1 rounded-lg border border-stone-200 text-xs cursor-pointer">
+                            认领并开始
+                          </button>
+                        )}
+                        {['claimed', 'changes_requested'].includes(task.status) && (
+                          <button disabled={busy} onClick={() => handleUpdateTask(task.id, 'submit_for_review')}
+                            className="px-2.5 py-1 rounded-lg border border-stone-200 text-xs cursor-pointer">
+                            提交互评
+                          </button>
+                        )}
                         {task.status === 'in_review' && (
                           <>
                             <button
@@ -362,12 +382,13 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
                         <button
                           disabled={busy}
                           onClick={() => {
-                            if (!window.confirm(`确认将任务 #${task.id}「${task.title}」标记结案？`)) return
-                            void handleUpdateTask(task.id, 'complete', { force: true })
+                            const action = needsOverride ? '跳过剩余流程并强制结案' : '结案'
+                            if (!window.confirm(`确认将任务 #${task.id}「${task.title}」${action}？`)) return
+                            void handleUpdateTask(task.id, 'complete', { force: needsOverride })
                           }}
                           className="px-2.5 py-1 rounded-lg bg-stone-800 text-white text-xs hover:bg-stone-700 flex items-center gap-1 cursor-pointer"
                         >
-                          <CheckCircle2 className="w-3.5 h-3.5" /> 结案
+                          <CheckCircle2 className="w-3.5 h-3.5" /> {needsOverride ? '强制结案' : '结案'}
                         </button>
                       </div>
                     )}

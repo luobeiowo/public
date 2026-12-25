@@ -103,6 +103,7 @@ export function ChatWorkspace({
   const [activeSessionId, setActiveSessionId] = useState('general')
   const [searchText, setSearchText] = useState('')
   const [inputText, setInputText] = useState('')
+  const [selectedTaskId, setSelectedTaskId] = useState('default')
   const [chatMode, setChatMode] = useState<'autonomous' | 'mention' | 'cross-review'>('autonomous')
   const [replyToMsg, setReplyToMsg] = useState<RealMessage | null>(null)
   const [sending, setSending] = useState(false)
@@ -263,28 +264,32 @@ export function ChatWorkspace({
   const lastSender = lastMsg?.sender ?? null
 
   const unverifiedList = state?.kernel?.chatHistory?.unverified_outputs ?? []
-  const channelFaults = state?.kernel?.chatHistory?.channel_faults ?? []
+  const openTasks = (state?.tasks ?? []).filter(t => t.status !== 'done')
+  const taskId = activeSessionId === 'general' && openTasks.some(t => String(t.id) === selectedTaskId)
+    ? selectedTaskId : 'default'
+  const channelFaults = (state?.kernel?.chatHistory?.channel_faults ?? []).filter(
+    (f) => (f.topic || 'general') === activeSessionId
+  )
   const inflightCount = state?.inflight?.length ?? 0
   const serverConvergenceMsg = state?.kernel?.convergenceNotice?.message || null
-  const activeGroupNoticeMsg = activeSessionId === 'general' ? serverConvergenceMsg : null
+  const activeGroupNoticeMsg = activeSessionId === (state?.kernel?.convergenceNotice?.topic || 'general')
+    ? serverConvergenceMsg : null
   const showConvergenceNotice = Boolean(
     activeGroupNoticeMsg && activeGroupNoticeMsg !== dismissedNoticeMsg
   )
 
   useEffect(() => {
-    if (activeSessionId !== 'general') {
-      if (serverConvergenceMsg && serverConvergenceMsg !== dismissedNoticeMsg) {
-        const t = window.setTimeout(() => setDismissedNoticeMsg(serverConvergenceMsg), 0)
-        return () => window.clearTimeout(t)
-      }
-      return
+    if (!serverConvergenceMsg && dismissedNoticeMsg) {
+      const t = window.setTimeout(() => setDismissedNoticeMsg(null), 0)
+      return () => window.clearTimeout(t)
     }
     if (!showConvergenceNotice || !activeGroupNoticeMsg) return
+    const delayMs = state?.kernel?.convergenceNotice?.reason === 'orchestration_failed' ? 8000 : 3000
     const timer = window.setTimeout(() => {
       setDismissedNoticeMsg(activeGroupNoticeMsg)
-    }, 3000)
+    }, delayMs)
     return () => window.clearTimeout(timer)
-  }, [activeSessionId, serverConvergenceMsg, activeGroupNoticeMsg, showConvergenceNotice, dismissedNoticeMsg])
+  }, [serverConvergenceMsg, activeGroupNoticeMsg, showConvergenceNotice, dismissedNoticeMsg, state?.kernel?.convergenceNotice?.reason])
   const activeUploads = useMemo(
     () => (uploads ?? []).filter((u) => !u.revoked_at),
     [uploads]
@@ -300,6 +305,7 @@ export function ChatWorkspace({
     loadOlderAnchorRef.current = null
     setLoadingOlder(false)
     setActiveSessionId(sessionId)
+    setSelectedTaskId('default')
     setMobilePane('chat')
     setReplyToMsg(null)
   }, [])
@@ -460,6 +466,7 @@ export function ChatWorkspace({
 
     const isDm = activeSessionId.startsWith('dm:')
     setSending(true)
+    setDismissedNoticeMsg(null)
     try {
       const res = await apiPost<{
         ok?: boolean
@@ -473,7 +480,7 @@ export function ChatWorkspace({
         chatMode: isDm ? 'mention' : chatMode,
         reply_to: replyToMsg?.id ?? null,
         defaultRoute: 'all',
-        taskId: 'default',
+        taskId,
       })
       setInputText('')
       setPendingAttachments([])
@@ -711,16 +718,17 @@ export function ChatWorkspace({
 
   async function handleRetryFault(fault: ChannelFaultItem) {
     try {
-      await apiPost('/api/faults/dismiss', { id: fault.id })
       const basePrompt = fault.retry_prompt?.trim() || '请继续回复刚才的讨论'
       const mentionPrefix = `@${fault.agent_id}`
       const content = basePrompt.includes(mentionPrefix) ? basePrompt : `${mentionPrefix} ${basePrompt}`
       await apiPost('/api/post', {
         sender: 'boss',
         topic: fault.topic || activeSessionId,
+        taskId: fault.task_id || 'default',
         chatMode: 'mention',
         content,
       })
+      await apiPost('/api/faults/dismiss', { id: fault.id })
       showToast(true, `已重新点名 @${fault.agent_id} 重试`)
     } catch (err) {
       showToast(false, `重试失败：${String(err)}`)
@@ -1169,6 +1177,18 @@ export function ChatWorkspace({
         <footer onPaste={handlePaste} className="px-3 py-2 md:px-5 md:py-3 bg-[#f7f7f6] space-y-2 shrink-0">
           {activeSessionId === 'general' && (
             <div className="flex items-center gap-1.5 px-1 flex-nowrap overflow-x-auto md:flex-wrap">
+              {openTasks.length > 0 && (
+                <select
+                  aria-label="关联任务"
+                  title="关联任务后，续跑沿用该任务的预算和授权"
+                  value={taskId}
+                  onChange={(e) => setSelectedTaskId(e.target.value)}
+                  className="max-w-44 shrink-0 truncate rounded-lg border border-stone-200 bg-white px-2 py-1 text-xs text-stone-700"
+                >
+                  <option value="default">普通聊天</option>
+                  {openTasks.map(t => <option key={t.id} value={t.id}>#{t.id} {t.title}</option>)}
+                </select>
+              )}
               <span className="text-[11px] text-stone-400 mr-1 shrink-0">快捷点名：</span>
               {['all', ...(state?.agents ?? []).filter((a) => a.id !== 'boss').map((a) => a.id)].map((id) => (
                 <button

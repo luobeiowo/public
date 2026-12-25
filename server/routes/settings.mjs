@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { getJsonHttps } from '../adapters/deepseek-adapter.mjs';
 
 function listWindowsDrives() {
   if (process.platform !== 'win32') return ['/'];
@@ -548,6 +549,146 @@ export function createSettingsRoutes(ctx) {
         message: '正在重启 18960 后端服务，约 2~3 秒后自动重连...',
       });
       return true;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/api/models/fetch') {
+      const humanAuth = typeof authenticateHumanControl === 'function' ? authenticateHumanControl(req, url) : { ok: true };
+      if (!humanAuth.ok) {
+        sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        return true;
+      }
+      const body = (await readJsonBody(req)) || {};
+      const provider = String(body.provider || '').trim().toLowerCase();
+      const rawKey = String(body.apiKey || '').trim();
+      const agentId = String(body.agentId || '').trim().toLowerCase();
+      const requireApiKey = body.requireApiKey !== false;
+      const secrets = configCenter.loadSecrets();
+      const proxyConfig = configCenter.getProxyConfig();
+
+      const isLoopbackUrl = (urlStr) => {
+        try {
+          const u = new URL(urlStr);
+          return ['127.0.0.1', 'localhost', '::1', '[::1]'].includes(u.hostname.toLowerCase());
+        } catch {
+          return false;
+        }
+      };
+
+      let resolvedKey = rawKey;
+      if (!resolvedKey) {
+        if (provider === 'deepseek') resolvedKey = String(secrets.deepseekApiKey || '').trim();
+        else if (provider === 'gemini') resolvedKey = String(secrets.geminiApiKey || '').trim();
+        else if (provider === 'openai') resolvedKey = String(secrets.openaiApiKey || '').trim();
+        else if (provider === 'openai-compat' && agentId) {
+          resolvedKey = String(configCenter.getCustomAgentApiKey(agentId) || '').trim();
+        }
+      }
+
+      try {
+        if (provider === 'deepseek') {
+          if (!resolvedKey) {
+            sendJson(res, 400, { ok: false, error: '请先填写并授权 DeepSeek API Key 后再拉取模型列表' });
+            return true;
+          }
+          const r = await getJsonHttps(
+            'https://api.deepseek.com/models',
+            { Authorization: `Bearer ${resolvedKey}` },
+            { proxyConfig, timeoutMs: 12000 }
+          );
+          if (r.statusCode === 401 || r.statusCode === 403) {
+            sendJson(res, 400, { ok: false, error: 'DeepSeek API Key 无效或未授权，无法拉取模型' });
+            return true;
+          }
+          if (r.statusCode < 200 || r.statusCode >= 300) {
+            sendJson(res, 502, { ok: false, error: `拉取失败 (HTTP ${r.statusCode})` });
+            return true;
+          }
+          const list = Array.isArray(r.json?.data) ? r.json.data.map((m) => String(m?.id || '').trim()).filter(Boolean) : [];
+          sendJson(res, 200, { ok: true, models: Array.from(new Set(list)).sort() });
+          return true;
+        }
+
+        if (provider === 'gemini') {
+          if (!resolvedKey) {
+            sendJson(res, 400, { ok: false, error: '请先填写并授权 Gemini API Key 后再拉取模型列表' });
+            return true;
+          }
+          const r = await getJsonHttps(
+            `https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(resolvedKey)}`,
+            {},
+            { proxyConfig, timeoutMs: 12000 }
+          );
+          if (r.statusCode === 401 || r.statusCode === 403) {
+            sendJson(res, 400, { ok: false, error: 'Gemini API Key 无效或未授权，无法拉取模型' });
+            return true;
+          }
+          if (r.statusCode < 200 || r.statusCode >= 300) {
+            sendJson(res, 502, { ok: false, error: `拉取失败 (HTTP ${r.statusCode})` });
+            return true;
+          }
+          const rawModels = Array.isArray(r.json?.models) ? r.json.models : [];
+          const list = rawModels
+            .filter((m) => !Array.isArray(m?.supportedGenerationMethods) || m.supportedGenerationMethods.includes('generateContent'))
+            .map((m) => String(m?.name || '').replace(/^models\//, '').trim())
+            .filter(Boolean);
+          sendJson(res, 200, { ok: true, models: Array.from(new Set(list)).sort() });
+          return true;
+        }
+
+        if (provider === 'openai' || provider === 'openai-compat') {
+          const rawBase = String(body.baseUrl || (provider === 'openai' ? secrets.openaiBaseUrl || 'https://api.openai.com/v1' : '')).trim();
+          if (!rawBase) {
+            sendJson(res, 400, { ok: false, error: '请先填写接口地址（Base URL）' });
+            return true;
+          }
+          let parsedBase;
+          try {
+            parsedBase = new URL(rawBase);
+          } catch {
+            sendJson(res, 400, { ok: false, error: 'Base URL 格式不正确' });
+            return true;
+          }
+          if (!['http:', 'https:'].includes(parsedBase.protocol)) {
+            sendJson(res, 400, { ok: false, error: 'Base URL 仅支持 http/https 协议' });
+            return true;
+          }
+          const localLoopback = isLoopbackUrl(rawBase);
+          if (!resolvedKey && (requireApiKey || !localLoopback)) {
+            sendJson(res, 400, { ok: false, error: '未配置 API Key，拒绝拉取未授权接口（仅本机服务可免 Key）' });
+            return true;
+          }
+          const cleanBase = rawBase.replace(/\/+$/, '');
+          const modelsUrl = cleanBase.endsWith('/models') ? cleanBase : `${cleanBase}/models`;
+          const headers = resolvedKey ? { Authorization: `Bearer ${resolvedKey}` } : {};
+          const r = await getJsonHttps(modelsUrl, headers, { proxyConfig, timeoutMs: 12000 });
+          if (r.statusCode === 401 || r.statusCode === 403) {
+            sendJson(res, 400, { ok: false, error: 'API Key 无效或无权访问该接口' });
+            return true;
+          }
+          if (r.statusCode < 200 || r.statusCode >= 300) {
+            sendJson(res, 502, { ok: false, error: `拉取失败 (HTTP ${r.statusCode})` });
+            return true;
+          }
+          const rawArr = Array.isArray(r.json?.data)
+            ? r.json.data
+            : Array.isArray(r.json?.models)
+              ? r.json.models
+              : Array.isArray(r.json)
+                ? r.json
+                : [];
+          const list = rawArr
+            .map((m) => (typeof m === 'string' ? m : String(m?.id || m?.name || '')).trim())
+            .filter(Boolean);
+          sendJson(res, 200, { ok: true, models: Array.from(new Set(list)).sort() });
+          return true;
+        }
+
+        sendJson(res, 400, { ok: false, error: '该接入方式不支持在线拉取模型列表，请手动填写' });
+        return true;
+      } catch (err) {
+        sendJson(res, 502, { ok: false, error: `拉取模型列表失败：${err?.message || String(err)}` });
+        return true;
+      }
     }
 
     if (req.method === 'POST' && url.pathname === '/api/shutdown') {

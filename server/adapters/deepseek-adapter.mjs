@@ -164,6 +164,131 @@ export function postJsonHttps(urlStr, headers, bodyObj, { proxyConfig = null, ti
   });
 }
 
+/**
+ * Execute an HTTP/HTTPS GET request with explicit opt-in proxy policy.
+ */
+export function getJsonHttps(urlStr, headers = {}, { proxyConfig = null, timeoutMs = 15000, signal = null } = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return reject(new Error('Request aborted'));
+    const targetUrl = new URL(urlStr);
+    const isHttp = targetUrl.protocol === 'http:';
+    const reqOptions = {
+      hostname: targetUrl.hostname,
+      port: Number(targetUrl.port || (isHttp ? 80 : 443)),
+      path: targetUrl.pathname + targetUrl.search,
+      method: 'GET',
+      headers: { ...headers },
+    };
+
+    let settled = false;
+    let activeReq = null;
+    let activeSocket = null;
+    let connectReq = null;
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+    const abortAll = () => {
+      try { connectReq?.destroy(); } catch {}
+      try { activeReq?.destroy(); } catch {}
+      try { activeSocket?.destroy(); } catch {}
+    };
+    const onAbort = () => {
+      abortAll();
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(new Error('Request aborted'));
+      }
+    };
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
+
+    const timer = setTimeout(() => {
+      abortAll();
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(new Error(`请求超时 (${timeoutMs}ms)`));
+      }
+    }, timeoutMs);
+
+    const doRequest = (socket) => {
+      if (settled) {
+        try { socket?.destroy(); } catch {}
+        return;
+      }
+      if (socket) {
+        activeSocket = socket;
+        reqOptions.socket = socket;
+        reqOptions.agent = false;
+        reqOptions.servername = targetUrl.hostname;
+      }
+      const transport = isHttp ? http : https;
+      const req = transport.request(reqOptions, (res) => {
+        const chunks = [];
+        res.on('data', (c) => chunks.push(c));
+        res.on('end', () => {
+          clearTimeout(timer);
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const raw = Buffer.concat(chunks).toString('utf8');
+          let json = null;
+          try { json = JSON.parse(raw); } catch {}
+          resolve({ statusCode: res.statusCode || 0, raw, json });
+        });
+      });
+      activeReq = req;
+      req.on('error', (err) => {
+        clearTimeout(timer);
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(err);
+        }
+      });
+      req.end();
+    };
+
+    const proxyUrlStr = proxyConfig?.httpsProxy || proxyConfig?.httpProxy || '';
+    if (isHttp || !proxyUrlStr || shouldBypassProxy(targetUrl.hostname, proxyConfig?.noProxy)) {
+      doRequest(null);
+      return;
+    }
+
+    const proxyUrl = new URL(proxyUrlStr);
+    connectReq = http.request({
+      host: proxyUrl.hostname,
+      port: Number(proxyUrl.port || 7890),
+      method: 'CONNECT',
+      path: `${targetUrl.hostname}:${targetUrl.port || 443}`,
+      timeout: Math.min(timeoutMs, 5000),
+    });
+    connectReq.on('connect', (res, socket) => {
+      if (res.statusCode === 200) {
+        doRequest(socket);
+      } else {
+        clearTimeout(timer);
+        socket.destroy();
+        if (!settled) {
+          settled = true;
+          cleanup();
+          reject(new Error(`代理连接失败 (${res.statusCode})`));
+        }
+      }
+    });
+    connectReq.on('error', (err) => {
+      clearTimeout(timer);
+      if (!settled) {
+        settled = true;
+        cleanup();
+        reject(err);
+      }
+    });
+    connectReq.end();
+  });
+}
+
 export function buildDeepSeekMessages(context = {}, { agentId, persona = '', grant = null, formatRetryError = null } = {}) {
   const isChat = context.scene === 'chat';
   const fileProxyHint = buildFileProxyPromptHint(grant);
@@ -329,7 +454,7 @@ export class DeepSeekAdapter extends BaseAgentAdapter {
           return { ok: false, agentId: this.agentId, invocationId, state: 'cancelled', errorCode: 'ABORTED', error: 'Aborted' };
         }
 
-        const startedAt = Date.now();
+        let startedAt = Date.now();
         const messages = buildDeepSeekMessages(context, {
           agentId: this.agentId,
           persona: this.persona,
@@ -354,6 +479,15 @@ export class DeepSeekAdapter extends BaseAgentAdapter {
           }
           const retryable = [429, 502, 503, 504].includes(res.statusCode);
           if (!retryable || httpTry >= this.maxHttpRetries || ctrl.signal.aborted) break;
+          const elapsed = Date.now() - startedAt;
+          totalDurationMs += elapsed;
+          cb?.recordInvocation({ taskId: budgetId, durationMs: elapsed, costUsd: 0 });
+          const gate = cb?.checkBeforeInvoke({ taskId: budgetId, mode, round });
+          if (gate && !gate.ok) {
+            sm?.transition(invocationId, 'cancelled', { reason: gate.errorCode, error: gate.reason });
+            return { ok: false, agentId: this.agentId, invocationId, state: 'cancelled', errorCode: gate.errorCode, error: gate.reason };
+          }
+          startedAt = Date.now();
           const waitMs = Math.min(2000, this.retryDelayMs * (httpTry + 1));
           await new Promise((resolve) => {
             const timer = setTimeout(() => {
@@ -366,7 +500,10 @@ export class DeepSeekAdapter extends BaseAgentAdapter {
             };
             ctrl.signal.addEventListener('abort', onAbortSleep, { once: true });
           });
-          if (ctrl.signal.aborted) break;
+          if (ctrl.signal.aborted) {
+            sm?.transition(invocationId, 'cancelled', { reason: 'aborted' });
+            return { ok: false, agentId: this.agentId, invocationId, state: 'cancelled', errorCode: 'ABORTED', error: 'Aborted' };
+          }
         }
 
         if (httpFailedErr) {
@@ -374,7 +511,7 @@ export class DeepSeekAdapter extends BaseAgentAdapter {
           const isTimeout = /timed out/i.test(httpFailedErr?.message || '');
           const st = isAbort ? 'cancelled' : isTimeout ? 'timed_out' : 'failed';
           const errCode = isAbort ? 'ABORTED' : isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR';
-          if (cb && !isAbort) cb.recordInvocation({ taskId: budgetId, durationMs: Date.now() - startedAt });
+          if (cb && !isAbort) cb.recordInvocation({ taskId: budgetId, durationMs: Date.now() - startedAt, costUsd: 0 });
           if (sm) sm.transition(invocationId, st, { reason: st, error: httpFailedErr?.message });
           return { ok: false, agentId: this.agentId, invocationId, state: st, errorCode: errCode, error: httpFailedErr?.message || String(httpFailedErr) };
         }
@@ -385,18 +522,19 @@ export class DeepSeekAdapter extends BaseAgentAdapter {
         if (res.statusCode < 200 || res.statusCode >= 300) {
           const errCode = res.statusCode === 429 ? 'API_RATE_LIMITED' : 'API_HTTP_ERROR';
           const msg = `HTTP ${res.statusCode}: ${String(res.raw || '').slice(0, 200)}`;
-          if (cb) cb.recordInvocation({ taskId: budgetId, durationMs: attemptMs });
+          if (cb) cb.recordInvocation({ taskId: budgetId, durationMs: attemptMs, costUsd: 0 });
           if (sm) sm.transition(invocationId, 'failed', { reason: errCode, error: msg });
           return { ok: false, agentId: this.agentId, invocationId, state: 'failed', errorCode: errCode, error: msg };
         }
 
         const usageRaw = res.json?.usage || {};
         const usage = {
+          costUsd: usageRaw.cost_usd ?? usageRaw.costUsd ?? null,
           inputTokens: Number(usageRaw.prompt_tokens) || 0,
           outputTokens: Number(usageRaw.completion_tokens) || 0,
           totalTokens: (Number(usageRaw.prompt_tokens) || 0) + (Number(usageRaw.completion_tokens) || 0),
         };
-        if (cb) cb.recordInvocation({ taskId: budgetId, durationMs: attemptMs, inputTokens: usage.inputTokens, outputTokens: usage.outputTokens });
+        if (cb) cb.recordInvocation({ taskId: budgetId, durationMs: attemptMs, ...usage });
 
         const rawText = String(res.json?.choices?.[0]?.message?.content || '');
         const parsed = parseRoomOutput(rawText);

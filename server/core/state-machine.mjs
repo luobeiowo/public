@@ -190,7 +190,7 @@ export function createTaskStateMachine() {
 export function createCircuitBreaker(limits = {}) {
   const cfg = {
     maxAutonomousRounds: 5,
-    maxCrossReviewRounds: 2,
+    maxCrossReviewRounds: 3, // 初审 + 两次修订后的复审
     maxCallsPerTask: 20,
     maxTotalDurationMs: 600000,
     maxTotalTokens: 200000,
@@ -212,6 +212,7 @@ export function createCircuitBreaker(limits = {}) {
         outputTokens: 0,
         totalTokens: 0,
         costUsd: 0,
+        unpricedCalls: 0,
       });
     }
     return taskStats.get(key);
@@ -232,7 +233,7 @@ export function createCircuitBreaker(limits = {}) {
       return {
         ok: false,
         errorCode: 'REVIEW_ROUND_LIMIT_EXCEEDED',
-        reason: `交叉互审已达最大返工轮次上限 (${cfg.maxCrossReviewRounds})`,
+        reason: `交叉互审已达审查轮次上限 (${cfg.maxCrossReviewRounds})`,
       };
     }
     const st = ensureTask(taskId);
@@ -251,7 +252,7 @@ export function createCircuitBreaker(limits = {}) {
     return { ok: true };
   };
 
-  const recordInvocation = ({ taskId = 'default', durationMs = 0, inputTokens = 0, outputTokens = 0, costUsd = 0 } = {}) => {
+  const recordInvocation = ({ taskId = 'default', durationMs = 0, inputTokens = 0, outputTokens = 0, costUsd = null } = {}) => {
     const st = ensureTask(taskId);
     st.calls += 1;
     st.durationMs += Math.max(0, Number(durationMs) || 0);
@@ -260,7 +261,8 @@ export function createCircuitBreaker(limits = {}) {
     st.inputTokens += inTok;
     st.outputTokens += outTok;
     st.totalTokens += inTok + outTok;
-    st.costUsd += Math.max(0, Number(costUsd) || 0);
+    if (Number.isFinite(costUsd) && costUsd >= 0) st.costUsd += costUsd;
+    else st.unpricedCalls += 1;
     return structuredClone(st);
   };
 
@@ -292,6 +294,7 @@ export function createCircuitBreaker(limits = {}) {
   const getStatus = (taskId = 'default') => ({
     emergencyStopped,
     emergencyReason,
+    budgetId: String(taskId),
     limits: structuredClone(cfg),
     task: structuredClone(ensureTask(taskId)),
   });

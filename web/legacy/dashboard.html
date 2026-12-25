@@ -1166,6 +1166,9 @@
       tasksEl.innerHTML = latestState.tasks.length === 0
         ? '<div class="hint">暂无任务单，点击右上角「+ 新建任务」发布。</div>'
         : latestState.tasks.map((t) => {
+          const needsOverride = t.status !== 'approved' &&
+            !(t.pipeline_template === 'fast' && t.status === 'claimed') &&
+            !(t.pipeline_template === 'review_first' && t.status === 'in_review');
           const taskUploads = (latestState.uploads || []).filter((u) => Number(u.task_id) === Number(t.id));
           return `
           <div class="task-item">
@@ -1204,7 +1207,9 @@
             <div class="row" style="margin-top:6px;">
               <button class="secondary" onclick="copyMainBrainHandover('task', ${t.id})">📋 交给主脑</button>
               ${['claimed', 'changes_requested'].includes(t.status) ? `<button class="secondary" onclick="updateTask(${t.id}, 'submit_for_review')">提交互评</button>` : ''}
-              ${t.status !== 'done' ? `<button class="secondary" onclick="updateTask(${t.id}, 'complete')">标记完结</button>` : ''}
+              ${t.status === 'open' ? `<button class="secondary" onclick="updateTask(${t.id}, 'start')">认领并开始</button>` : ''}
+              ${t.status === 'in_review' ? `<button class="secondary" onclick="updateTask(${t.id}, 'approve')">批准</button><button class="secondary" onclick="updateTask(${t.id}, 'request_changes')">退回</button>` : ''}
+              ${t.status !== 'done' ? `<button class="secondary" onclick="updateTask(${t.id}, 'complete', ${needsOverride})">${needsOverride ? '强制结案' : '标记完结'}</button>` : ''}
             </div>
           </div>
         `;
@@ -1408,7 +1413,9 @@
         const stopTxt = cb.emergencyStopped
           ? `<span style="color:var(--red); font-weight:700;">已激活全局急停 (${escapeHtml(cb.emergencyReason || '/stop')})</span>`
           : `<span style="color:var(--green); font-weight:600;">正常放行中</span>`;
-        breakerEl.innerHTML = `状态：${stopTxt} · 本回合调用：${cbTask.calls ?? 0} / ${cbLimits.maxCallsPerTask ?? 20} · Token：${cbTask.totalTokens ?? 0} / ${cbLimits.maxTotalTokens ?? 200000}`;
+        const scope = /^\d+$/.test(cb.budgetId) ? `任务 #${escapeHtml(cb.budgetId)} 累计` : '本轮聊天';
+        const unknown = cbTask.unpricedCalls ? `（另有 ${Number(cbTask.unpricedCalls)} 次费用未知）` : '';
+        breakerEl.innerHTML = `状态：${stopTxt} · ${scope}调用：${cbTask.calls ?? 0} / ${cbLimits.maxCallsPerTask ?? 20} · Token：${cbTask.totalTokens ?? 0} / ${cbLimits.maxTotalTokens ?? 200000} · 已知费用：$${Number(cbTask.costUsd || 0).toFixed(4)}${unknown}`;
       }
     }
 
@@ -1891,12 +1898,14 @@
       }
     }
 
-    async function updateTask(taskId, action) {
-      await fetch('/api/task/update', {
+    async function updateTask(taskId, action, force = false) {
+      if (force && !window.confirm(`确认跳过剩余流程并强制结案任务 #${taskId}？`)) return;
+      const response = await fetch('/api/task/update', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sender: 'boss', task_id: taskId, action }),
+        body: JSON.stringify({ sender: 'boss', task_id: taskId, action, force }),
       });
+      if (!response.ok) window.alert((await response.json()).error || '任务更新失败');
     }
 
     async function summonAgent(target) {

@@ -41,12 +41,18 @@ function createInitialHistory() {
 export function createChatHistoryService({
   filePath = DEFAULT_HISTORY_PATH,
   maxRollingMessages = 40,
+  faultTtlMs = 10 * 60 * 1000,
 } = {}) {
   let state;
+  let hadStaleFaults = false;
   if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       state = parsed && typeof parsed === 'object' ? parsed : createInitialHistory();
+      if (Array.isArray(state.channel_faults) && state.channel_faults.length > 0) {
+        state.channel_faults = [];
+        hadStaleFaults = true;
+      }
     } catch {
       backupCorruptFile(filePath);
       state = createInitialHistory();
@@ -58,7 +64,7 @@ export function createChatHistoryService({
   if (!Array.isArray(state.channel_faults)) state.channel_faults = [];
 
   const persist = () => writeJsonAtomic(filePath, state);
-  if (!fs.existsSync(filePath)) persist();
+  if (!fs.existsSync(filePath) || hadStaleFaults) persist();
 
   const appendMessage = ({ sender, content, intent = null, mode = 'autonomous', topic = 'general', replyTo = null }) => {
     const clean = String(content || '').trim();
@@ -121,6 +127,7 @@ export function createChatHistoryService({
     errorCode = 'ADAPTER_FAILED',
     error = '通道运行异常',
     state: faultState = 'failed',
+    taskId = 'default',
     mode = 'autonomous',
     topic = 'general',
     retryPrompt = '',
@@ -131,6 +138,7 @@ export function createChatHistoryService({
       error_code: String(errorCode || 'ADAPTER_FAILED'),
       error: String(error || '通道运行异常').slice(0, 600),
       state: String(faultState || 'failed'),
+      task_id: String(taskId),
       mode: String(mode || 'autonomous'),
       topic: String(topic || 'general'),
       retry_prompt: String(retryPrompt || '').slice(0, 600),
@@ -160,12 +168,36 @@ export function createChatHistoryService({
     return false;
   };
 
+  const clearAgentFaults = (agentId) => {
+    const clean = String(agentId || '').trim().toLowerCase();
+    if (!clean) return false;
+    const before = state.channel_faults.length;
+    state.channel_faults = state.channel_faults.filter((f) => f.agent_id !== clean);
+    if (state.channel_faults.length !== before) {
+      persist();
+      return true;
+    }
+    return false;
+  };
+
+  const pruneExpiredFaults = () => {
+    if (!faultTtlMs || faultTtlMs <= 0 || state.channel_faults.length === 0) return;
+    const cutoff = Date.now() - faultTtlMs;
+    const before = state.channel_faults.length;
+    state.channel_faults = state.channel_faults.filter((f) => {
+      const ts = Date.parse(f.created_at || '');
+      return Number.isNaN(ts) || ts >= cutoff;
+    });
+    if (state.channel_faults.length !== before) persist();
+  };
+
   const getRollingWindow = ({
     limit = maxRollingMessages,
     topic = null,
     allowedTopics = null,
     includePrivateTopics = false,
   } = {}) => {
+    pruneExpiredFaults();
     const n = Math.max(1, Math.min(200, Number(limit) || maxRollingMessages));
     let sourceMessages;
     if (topic) {
@@ -246,6 +278,7 @@ export function createChatHistoryService({
     removeUnverifiedOutput,
     recordChannelFault,
     dismissChannelFault,
+    clearAgentFaults,
     getRollingWindow,
     foldOlderMessages,
     withWriteLock: (fn) => sharedWriteQueue.enqueue(filePath, fn),

@@ -1,4 +1,5 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
+import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
 import { Sparkles, Settings2, Terminal, X } from 'lucide-react'
 import { apiPost } from '../lib/api'
 import type { OnboardingState } from '../types/warroom'
@@ -23,6 +24,8 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
   const [dismissed, setDismissed] = useState<boolean>(readDismissedFlag)
   const [activating, setActivating] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const clearNotice = useCallback(() => setNotice(null), [])
+  useAutoClearNotice(notice, clearNotice)
 
   if (!onboarding?.needsSetup || dismissed) {
     return null

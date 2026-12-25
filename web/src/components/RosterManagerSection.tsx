@@ -12,9 +12,11 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import { apiDelete, apiGet, apiPatch, apiPost } from '../lib/api'
+import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
 import { uploadAvatarImage } from '../lib/avatar'
 import { getAvatarColor } from '../lib/format'
 import { AvatarBadge } from './AvatarBadge'
+import { ModelSelectInput } from './ModelSelectInput'
 import type { GrantLevel, RosterDriver, RosterMember } from '../types/warroom'
 
 interface RosterManagerSectionProps {
@@ -402,7 +404,7 @@ function RosterMemberModal({
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
-              <label className="block text-xs text-stone-500 mb-1">驱动类型（Driver）</label>
+              <label className="block text-xs text-stone-500 mb-1">接入方式</label>
               <select
                 value={driver}
                 onChange={(e) => setDriver(e.target.value as RosterDriver)}
@@ -417,13 +419,36 @@ function RosterMemberModal({
             </div>
 
             <div>
-              <label className="block text-xs text-stone-500 mb-1">模型名（Model）</label>
-              <input
-                type="text"
+              <label className="block text-xs text-stone-500 mb-1">模型型号</label>
+              <ModelSelectInput
                 value={model}
-                onChange={(e) => setModel(e.target.value)}
-                placeholder="例如 deepseek-chat / gpt-4o-mini"
-                className="w-full rounded-xl border border-stone-200 px-3 py-1.5 text-xs font-mono outline-none focus:border-amber-400"
+                onChange={setModel}
+                placeholder="输入模型型号"
+                fetchConfig={
+                  driver === 'deepseek'
+                    ? { provider: 'deepseek', apiKey: apiKey.trim() || undefined }
+                    : driver === 'openai-compat'
+                      ? {
+                          provider: 'openai-compat',
+                          baseUrl: baseUrl.trim() || undefined,
+                          apiKey: apiKey.trim() || undefined,
+                          agentId: editingMember?.id,
+                          requireApiKey: !/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\b/i.test(baseUrl.trim()),
+                        }
+                      : undefined
+                }
+                canFetch={
+                  driver === 'deepseek'
+                    ? Boolean(apiKey.trim() || (editingMember?.hasApiKey && !clearApiKey))
+                    : driver === 'openai-compat'
+                      ? Boolean(
+                          baseUrl.trim() &&
+                            (apiKey.trim() ||
+                              (editingMember?.hasApiKey && !clearApiKey) ||
+                              /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\b/i.test(baseUrl.trim()))
+                        )
+                      : false
+                }
               />
             </div>
 
@@ -591,6 +616,8 @@ export function RosterManagerSection({ initialRoster, onRefresh }: RosterManager
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [modalMember, setModalMember] = useState<RosterMember | null | undefined>(undefined)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
+  const clearNotice = useCallback(() => setNotice(null), [])
+  useAutoClearNotice(notice, clearNotice)
 
   const rosterList = serverRoster ?? initialRoster ?? []
   const existingIds = new Set(rosterList.map((m) => m.id.toLowerCase()))

@@ -7,6 +7,7 @@ import {
   Settings,
   OctagonX,
   RotateCw,
+  Power,
 } from 'lucide-react'
 import { apiPost } from './lib/api'
 import { useWarroomStream } from './hooks/useWarroomStream'
@@ -24,6 +25,8 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<'chat' | 'auth' | 'tasks' | 'board' | 'settings'>('chat')
   const [editingBossOpen, setEditingBossOpen] = useState(false)
   const [restarting, setRestarting] = useState(false)
+  const [shuttingDown, setShuttingDown] = useState(false)
+  const [shutdownDone, setShutdownDone] = useState(false)
 
   const roster = state?.kernel?.adapterRoster ?? []
   const bossAgent = state?.agents?.find((a) => a.id === 'boss')
@@ -73,6 +76,21 @@ export default function App() {
     } catch (err) {
       setErrorMsg(`重启服务失败：${String(err)}`)
       setRestarting(false)
+    }
+  }
+
+  async function handleShutdownServer() {
+    if (shuttingDown || shutdownDone) return
+    if (!window.confirm('确认关闭本地后端服务（18960）？关闭后页面将断开连接，下次重新启动即可。')) return
+    setShuttingDown(true)
+    setErrorMsg(null)
+    try {
+      await apiPost('/api/shutdown', {})
+      setShutdownDone(true)
+    } catch (err) {
+      setErrorMsg(`关闭服务失败：${String(err)}`)
+    } finally {
+      setShuttingDown(false)
     }
   }
 
@@ -145,19 +163,33 @@ export default function App() {
           </button>
         </div>
 
-        <div className="flex flex-col items-center gap-3">
+        <div className="flex flex-col items-center gap-2.5">
           <button
             type="button"
-            disabled={restarting}
+            disabled={restarting || shuttingDown || shutdownDone}
             title={restarting ? '正在重启后端服务，请稍候...' : '重启后端服务并刷新页面'}
             onClick={() => void handleRestartServer()}
-            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition disabled:opacity-60 ${
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition disabled:opacity-50 ${
               restarting
                 ? 'bg-amber-100 text-amber-700'
                 : 'text-stone-500 hover:bg-amber-100 hover:text-amber-700'
             }`}
           >
             <RotateCw className={`w-4 h-4 ${restarting ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            disabled={shuttingDown || shutdownDone}
+            title={shutdownDone ? '后端服务已关闭' : '关闭后端服务（聊完直接安全退出）'}
+            onClick={() => void handleShutdownServer()}
+            className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition disabled:opacity-50 ${
+              shutdownDone
+                ? 'bg-stone-200 text-stone-400'
+                : 'text-stone-500 hover:bg-rose-100 hover:text-rose-600'
+            }`}
+          >
+            <Power className="w-4 h-4" />
           </button>
 
           <button
@@ -171,7 +203,7 @@ export default function App() {
           </button>
 
           <button
-            title="设置与成员人设"
+            title="设置"
             onClick={() => setActiveTab('settings')}
             className={`w-9 h-9 rounded-xl flex items-center justify-center cursor-pointer transition ${
               activeTab === 'settings' ? 'bg-orange-500 text-white shadow-sm' : 'text-stone-500 hover:bg-stone-200/70'
@@ -186,6 +218,13 @@ export default function App() {
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 text-xs font-medium shadow-md flex items-center gap-2">
           <RotateCw className="w-3.5 h-3.5 animate-spin" />
           <span>正在重启 18960 后端服务，约 2~3 秒后自动刷新重连...</span>
+        </div>
+      )}
+
+      {shutdownDone && (
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-stone-900 text-white text-xs font-medium shadow-md flex items-center gap-2">
+          <Power className="w-3.5 h-3.5 text-rose-400" />
+          <span>后端服务已安全关闭，现在可以直接关闭此页面。</span>
         </div>
       )}
 
@@ -216,6 +255,7 @@ export default function App() {
             workspaceRoot={state?.kernel?.workspaceRoot ?? ''}
             workspaceDirs={state?.kernel?.workspaceDirs ?? []}
             emergencyStopped={emergencyStopped}
+            budget={state?.kernel?.circuitBreaker}
             emergencyReason={state?.kernel?.circuitBreaker?.emergencyReason ?? ''}
             onEmergencyStop={handleEmergencyStop}
             onRefresh={refreshState}

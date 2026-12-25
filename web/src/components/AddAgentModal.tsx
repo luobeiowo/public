@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react'
 import { X, Plus, Save, Upload, Trash2 } from 'lucide-react'
 import { AvatarBadge } from './AvatarBadge'
+import { ModelSelectInput } from './ModelSelectInput'
 import { uploadAvatarImage } from '../lib/avatar'
 import { getAvatarColor } from '../lib/format'
 import type { CustomAgentConfig } from '../types/warroom'
@@ -379,13 +380,25 @@ export function AddAgentModal({ editingAgent, onClose, onSaved }: AddAgentModalP
                   />
                 </div>
                 <div>
-                  <label className="block text-xs text-stone-500 mb-1">模型名称（Model）</label>
-                  <input
-                    type="text"
+                  <label className="block text-xs text-stone-500 mb-1">模型型号</label>
+                  <ModelSelectInput
                     value={model}
-                    onChange={(e) => setModel(e.target.value)}
-                    placeholder="qwen-plus / llama3"
-                    className="w-full rounded-lg border border-stone-200 bg-white px-3 py-1.5 text-xs font-mono outline-none focus:border-amber-400"
+                    onChange={setModel}
+                    placeholder="输入模型型号"
+                    fetchConfig={{
+                      provider: 'openai-compat',
+                      baseUrl: baseUrl.trim() || undefined,
+                      apiKey: apiKey.trim() || undefined,
+                      agentId: editingAgent?.id,
+                      requireApiKey,
+                    }}
+                    canFetch={Boolean(
+                      baseUrl.trim() &&
+                        (apiKey.trim() ||
+                          (editingAgent?.hasApiKey && !clearApiKey) ||
+                          (!requireApiKey && /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\b/i.test(baseUrl.trim())))
+                    )}
+                    disabledFetchHint="请先填写接口地址和 API Key（本地服务可免 Key）"
                   />
                 </div>
               </div>

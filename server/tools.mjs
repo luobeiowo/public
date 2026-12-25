@@ -169,7 +169,7 @@ export const TOOL_DEFINITIONS = [
         },
         force: {
           type: 'boolean',
-          description: '抢单冲突时是否强制接管，默认 false。',
+          description: '仅已认证的人类控制台可强制接管或结案，默认 false。',
         },
         active_writer: {
           type: 'string',
@@ -996,7 +996,41 @@ export function buildGeminiDesktopContext(db, focusPrompt = '') {
   return lines.join('\n');
 }
 
-export async function handleToolCall(db, defaultAgentId, toolName, args = {}) {
+// 人工操作由控制台认证结果决定，工具参数只能描述动作。
+function validateTaskAction(task, action, actor, human, force) {
+  const { status, assignee, reviewer, pipeline_template: template } = task;
+  const owner = human || actor === assignee;
+  const canReview = human || (actor !== assignee && actor === reviewer);
+  if (force && !human) return '只有经认证的操作者能强制接管或结案';
+  switch (action) {
+    case 'claim':
+      if (status === 'claimed' && (actor === assignee || force)) return null;
+      if (status === 'open') return null;
+      break;
+    case 'start':
+      if (status === 'open' || (owner && ['claimed', 'changes_requested'].includes(status))) return null;
+      break;
+    case 'submit_for_review':
+      if (owner && ['claimed', 'changes_requested'].includes(status)) return null;
+      break;
+    case 'approve':
+    case 'request_changes':
+      if (status === 'in_review' && canReview) return null;
+      break;
+    case 'complete':
+      if (force && status !== 'done') return null;
+      if (status === 'approved' && owner) return null;
+      if (template === 'fast' && status === 'claimed' && owner) return null;
+      if (template === 'review_first' && status === 'in_review' && canReview) return null;
+      break;
+    case 'reopen':
+      if (status === 'done' && (human || actor === task.creator)) return null;
+      break;
+  }
+  return `任务 #${task.id} 当前状态为 ${status}，${actor} 无法执行 ${action}，请检查任务阶段、负责人和互评人`;
+}
+
+export async function handleToolCall(db, defaultAgentId, toolName, args = {}, { authenticatedHuman = false } = {}) {
   const actor = String(args.as_agent || defaultAgentId || 'unknown').trim().toLowerCase();
 
   switch (toolName) {
@@ -1188,13 +1222,14 @@ export async function handleToolCall(db, defaultAgentId, toolName, args = {}) {
         throw new Error(`未找到任务 #${taskId}`);
       }
 
-      if (action === 'claim' && existing.assignee && existing.assignee !== actor && !args.force) {
-        return {
-          ok: false,
-          conflict: true,
-          message: `抢单冲突：任务 #${taskId} 已被 ${existing.assignee} 接走（当前状态: ${existing.status}）。如需强行接管请传 force: true。`,
-          task: existing,
-        };
+      const force = args.force === true;
+      const human = authenticatedHuman && actor === 'boss';
+      if (actor !== String(defaultAgentId).trim().toLowerCase()) {
+        return { ok: false, errorCode: 'TASK_ACTOR_MISMATCH', error: '任务操作人必须与当前身份一致' };
+      }
+      const error = validateTaskAction(existing, action, actor, human, force);
+      if (error) {
+        return { ok: false, conflict: true, errorCode: 'INVALID_TASK_TRANSITION', error, message: error, task: existing };
       }
 
       let nextStatus = existing.status;
@@ -1204,7 +1239,7 @@ export async function handleToolCall(db, defaultAgentId, toolName, args = {}) {
       let nextActiveWriter = existing.active_writer || null;
       if (args.active_writer !== undefined) {
         const reqWriter = String(args.active_writer || '').trim() || null;
-        if (reqWriter && existing.active_writer && existing.active_writer !== reqWriter && !args.force) {
+        if (reqWriter && existing.active_writer && existing.active_writer !== reqWriter && !force) {
           return {
             ok: false,
             conflict: true,
@@ -1249,7 +1284,7 @@ export async function handleToolCall(db, defaultAgentId, toolName, args = {}) {
         case 'complete':
           nextStatus = 'done';
           nextActiveWriter = null;
-          notice = `🏁 任务 #${taskId}【${existing.title}】已完结！${
+          notice = `🏁 任务 #${taskId}【${existing.title}】${force ? '由人类强制结案' : '已完结'}！${
             nextSummary ? `\n最终结论：${nextSummary}` : ''
           }`;
           break;
