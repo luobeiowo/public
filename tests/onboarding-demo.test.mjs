@@ -183,13 +183,20 @@ test('initConfig initializes templates idempotently in isolated directory withou
 test('onboarding status and POST /api/onboarding/demo protect auth, prevent overwrite, and hide banner once configured', async () => {
   const emptyRoot = makeTempDir('warroom-onboard-empty-');
   const configuredRoot = makeTempDir('warroom-onboard-cfg-');
-  const emptySrv = createIsolatedServer(emptyRoot);
+  const configuredNoCodexRoot = makeTempDir('warroom-onboard-cfg-nocodex-');
+  const emptySrv = createIsolatedServer(emptyRoot, { isCodexAvailable: false });
   fs.writeFileSync(
     path.join(configuredRoot, 'secrets.local.json'),
     JSON.stringify({ deepseekApiKey: 'configured-test-value-not-placeholder' }),
     'utf8'
   );
-  const configuredSrv = createIsolatedServer(configuredRoot);
+  fs.writeFileSync(
+    path.join(configuredNoCodexRoot, 'secrets.local.json'),
+    JSON.stringify({ deepseekApiKey: 'configured-test-value-not-placeholder' }),
+    'utf8'
+  );
+  const configuredSrv = createIsolatedServer(configuredRoot, { isCodexAvailable: true });
+  const configuredNoCodexSrv = createIsolatedServer(configuredNoCodexRoot, { isCodexAvailable: false });
 
   try {
     await emptySrv.start();
@@ -250,7 +257,7 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     assert.equal(conflict.statusCode, 409);
     assert.equal(conflict.json.errorCode, 'ROSTER_NOT_EMPTY');
 
-    // Configured environment (has API key) -> needsSetup: false
+    // Configured environment with Codex CLI available -> ready
     await configuredSrv.start();
     const cfgBase = `http://127.0.0.1:${configuredSrv.server.address().port}`;
     const sCfg = await httpJson(`${cfgBase}/api/state`);
@@ -260,11 +267,29 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     assert.equal(sCfg.json.onboarding.demoMode, false);
     assert.equal(sCfg.json.onboarding.statusMode, 'ready');
     assert.equal(sCfg.json.onboarding.configIssue, false);
+    assert.deepEqual(sCfg.json.onboarding.missingConfigMembers, []);
+
+    // Configured environment without Codex CLI -> flags codex as config_issue
+    await configuredNoCodexSrv.start();
+    const cfgNoCodexBase = `http://127.0.0.1:${configuredNoCodexSrv.server.address().port}`;
+    const sCfgNoCodex = await httpJson(`${cfgNoCodexBase}/api/state`);
+    assert.equal(sCfgNoCodex.statusCode, 200);
+    assert.equal(sCfgNoCodex.json.onboarding.hasAnyApiKey, true);
+    assert.equal(sCfgNoCodex.json.onboarding.needsSetup, false);
+    assert.equal(sCfgNoCodex.json.onboarding.demoMode, false);
+    assert.equal(sCfgNoCodex.json.onboarding.statusMode, 'config_issue');
+    assert.equal(sCfgNoCodex.json.onboarding.configIssue, true);
+    assert.ok(
+      sCfgNoCodex.json.onboarding.missingConfigMembers.some((m) => m.id === 'codex'),
+      'expected missingConfigMembers to report codex when Codex CLI is unavailable'
+    );
   } finally {
     await emptySrv.close();
     await configuredSrv.close();
+    await configuredNoCodexSrv.close();
     fs.rmSync(emptyRoot, { recursive: true, force: true });
     fs.rmSync(configuredRoot, { recursive: true, force: true });
+    fs.rmSync(configuredNoCodexRoot, { recursive: true, force: true });
   }
 });
 
