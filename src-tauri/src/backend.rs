@@ -1,6 +1,6 @@
+use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
-use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -28,6 +28,8 @@ const STARTUP_TIMEOUT: Duration = Duration::from_secs(15);
 const SHUTDOWN_GRACE_TIMEOUT: Duration = Duration::from_millis(2500);
 const STABLE_RUNTIME_RESET: Duration = Duration::from_secs(60);
 const MAX_CRASH_RETRIES: u32 = 3;
+const MAX_LOOPBACK_RESPONSE_BYTES: u64 = 256 * 1024;
+const MAX_TRACKED_INTENTIONAL_STOPS: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendPhase {
@@ -37,6 +39,206 @@ pub enum BackendPhase {
     Stopping,
     Stopped,
     Failed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum IntentionalStopReason {
+    HandshakeTimeout,
+    HealthCheckFailed,
+    TicketRequestFailed,
+    RestartRequested,
+    ManualRetryReplace,
+    Shutdown,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StartFailure {
+    reason: IntentionalStopReason,
+    message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum LifecycleEffect {
+    Ignore,
+    StartGeneration {
+        generation: u64,
+    },
+    ScheduleDelayedRestart {
+        generation: u64,
+        delay_secs: u64,
+    },
+    ShowError {
+        title: String,
+        detail: String,
+        allow_retry: bool,
+    },
+}
+
+struct LifecycleEngine {
+    phase: BackendPhase,
+    generation: u64,
+    crash_retries: u32,
+    intentional_stops: HashMap<u64, IntentionalStopReason>,
+    #[cfg_attr(not(test), allow(dead_code))]
+    last_error: Option<(String, String)>,
+}
+
+impl LifecycleEngine {
+    fn new() -> Self {
+        Self {
+            phase: BackendPhase::Starting,
+            generation: 0,
+            crash_retries: 0,
+            intentional_stops: HashMap::new(),
+            last_error: None,
+        }
+    }
+
+    fn mark_intentional_stop(&mut self, generation: u64, reason: IntentionalStopReason) {
+        if self.intentional_stops.len() >= MAX_TRACKED_INTENTIONAL_STOPS {
+            if let Some(&oldest) = self.intentional_stops.keys().min() {
+                self.intentional_stops.remove(&oldest);
+            }
+        }
+        self.intentional_stops.insert(generation, reason);
+    }
+
+    fn begin_start_or_retry(&mut self, has_existing_child: bool) -> Option<u64> {
+        if self.phase == BackendPhase::Stopping || self.phase == BackendPhase::Stopped {
+            return None;
+        }
+        if has_existing_child {
+            self.mark_intentional_stop(self.generation, IntentionalStopReason::ManualRetryReplace);
+        }
+        self.crash_retries = 0;
+        self.generation += 1;
+        self.phase = BackendPhase::Starting;
+        self.last_error = None;
+        Some(self.generation)
+    }
+
+    fn on_start_succeeded(&mut self, generation: u64) {
+        if generation == self.generation {
+            self.phase = BackendPhase::Running;
+            self.last_error = None;
+        }
+    }
+
+    fn on_start_failed(
+        &mut self,
+        generation: u64,
+        reason: IntentionalStopReason,
+        title: String,
+        detail: String,
+        from_crash_recovery: bool,
+    ) -> LifecycleEffect {
+        self.mark_intentional_stop(generation, reason);
+        if !from_crash_recovery {
+            self.phase = BackendPhase::Failed;
+            self.last_error = Some((title.clone(), detail.clone()));
+            return LifecycleEffect::ShowError {
+                title,
+                detail,
+                allow_retry: true,
+            };
+        }
+        if self.crash_retries < MAX_CRASH_RETRIES {
+            self.crash_retries += 1;
+            let delay_secs = 1u64 << (self.crash_retries - 1);
+            self.phase = BackendPhase::Restarting;
+            return LifecycleEffect::ScheduleDelayedRestart {
+                generation,
+                delay_secs,
+            };
+        }
+        self.phase = BackendPhase::Failed;
+        self.last_error = Some((title.clone(), detail.clone()));
+        LifecycleEffect::ShowError {
+            title,
+            detail,
+            allow_retry: true,
+        }
+    }
+
+    fn on_child_exited(
+        &mut self,
+        exited_gen: u64,
+        exit_code: Option<i32>,
+        uptime: Option<Duration>,
+    ) -> LifecycleEffect {
+        if self.intentional_stops.remove(&exited_gen).is_some() {
+            return LifecycleEffect::Ignore;
+        }
+        if exited_gen != self.generation {
+            return LifecycleEffect::Ignore;
+        }
+        if self.phase == BackendPhase::Stopping || self.phase == BackendPhase::Stopped {
+            self.phase = BackendPhase::Stopped;
+            return LifecycleEffect::Ignore;
+        }
+        if self.phase == BackendPhase::Failed {
+            return LifecycleEffect::Ignore;
+        }
+        if exit_code == Some(RESTART_EXIT_CODE) {
+            self.mark_intentional_stop(exited_gen, IntentionalStopReason::RestartRequested);
+            self.crash_retries = 0;
+            self.generation += 1;
+            self.phase = BackendPhase::Restarting;
+            return LifecycleEffect::StartGeneration {
+                generation: self.generation,
+            };
+        }
+        if exit_code == Some(0) && self.phase == BackendPhase::Running {
+            self.phase = BackendPhase::Stopped;
+            return LifecycleEffect::Ignore;
+        }
+        if let Some(elapsed) = uptime {
+            if elapsed >= STABLE_RUNTIME_RESET {
+                self.crash_retries = 0;
+            }
+        }
+        if self.crash_retries < MAX_CRASH_RETRIES {
+            self.crash_retries += 1;
+            let delay_secs = 1u64 << (self.crash_retries - 1);
+            self.phase = BackendPhase::Restarting;
+            LifecycleEffect::ScheduleDelayedRestart {
+                generation: exited_gen,
+                delay_secs,
+            }
+        } else {
+            let title = "后端服务异常退出且自动恢复已达上限".to_string();
+            let detail = format!(
+                "本地 Node 后端意外退出（退出码 {:?}），已连续自动重试 {MAX_CRASH_RETRIES} 次均未恢复。请检查 logs/web-bridge.log 后点击下方按钮重试。",
+                exit_code
+            );
+            self.phase = BackendPhase::Failed;
+            self.last_error = Some((title.clone(), detail.clone()));
+            LifecycleEffect::ShowError {
+                title,
+                detail,
+                allow_retry: true,
+            }
+        }
+    }
+
+    fn on_delayed_crash_restart(&mut self, scheduled_gen: u64) -> Option<u64> {
+        if scheduled_gen != self.generation || self.phase != BackendPhase::Restarting {
+            return None;
+        }
+        self.generation += 1;
+        Some(self.generation)
+    }
+
+    fn on_shutdown(&mut self, has_existing_child: bool) {
+        if has_existing_child {
+            self.mark_intentional_stop(self.generation, IntentionalStopReason::Shutdown);
+        }
+        self.phase = BackendPhase::Stopping;
+    }
+
+    fn on_shutdown_complete(&mut self) {
+        self.phase = BackendPhase::Stopped;
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -329,6 +531,91 @@ fn resolve_node_bin(project_root: &Path) -> PathBuf {
     PathBuf::from("node")
 }
 
+fn format_loopback_ureq_error(
+    port: u16,
+    path: &str,
+    err: ureq::Error,
+    instance_token: &str,
+) -> String {
+    let raw = match err {
+        ureq::Error::Timeout(_) => format!("回环接口 {path} 请求超时"),
+        ureq::Error::Io(ref io_err)
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock
+            ) =>
+        {
+            format!("回环接口 {path} 请求超时")
+        }
+        ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => {
+            format!("回环接口 {path} 触发禁止的重定向")
+        }
+        ureq::Error::BodyExceedsLimit(limit) => {
+            format!("回环响应体超过安全上限 ({limit} 字节)")
+        }
+        other => format!("回环请求 127.0.0.1:{port}{path} 失败: {other}"),
+    };
+    sanitize_log_line(&raw, instance_token)
+}
+
+fn loopback_http_json_with_limit(
+    port: u16,
+    method: &str,
+    path: &str,
+    instance_token: &str,
+    body: Option<&str>,
+    timeout: Duration,
+    max_response_bytes: u64,
+) -> Result<(u16, String), String> {
+    let url = format!("http://127.0.0.1:{port}{path}");
+    let config = ureq::Agent::config_builder()
+        .proxy(None)
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .timeout_connect(Some(timeout))
+        .timeout_recv_response(Some(timeout))
+        .timeout_recv_body(Some(timeout))
+        .timeout_global(Some(timeout))
+        .build();
+    let agent: ureq::Agent = config.into();
+
+    let call_res = match method {
+        "GET" => agent
+            .get(&url)
+            .header("X-Instance-Token", instance_token)
+            .header("Connection", "close")
+            .call(),
+        "POST" => {
+            let req = agent
+                .post(&url)
+                .header("X-Instance-Token", instance_token)
+                .header("Connection", "close");
+            if let Some(payload) = body.filter(|s| !s.is_empty()) {
+                req.header("Content-Type", "application/json").send(payload)
+            } else {
+                req.send_empty()
+            }
+        }
+        other => return Err(format!("不支持的回环 HTTP 方法: {other}")),
+    };
+
+    let mut resp = call_res.map_err(|err| format_loopback_ureq_error(port, path, err, instance_token))?;
+    let status_code = resp.status().as_u16();
+    if (300..400).contains(&status_code) {
+        return Err(format!(
+            "回环接口 {path} 返回禁止的重定向响应 (HTTP {status_code})"
+        ));
+    }
+
+    let body_text = resp
+        .body_mut()
+        .with_config()
+        .limit(max_response_bytes)
+        .read_to_string()
+        .map_err(|err| format_loopback_ureq_error(port, path, err, instance_token))?;
+    Ok((status_code, body_text))
+}
+
 fn loopback_http_json(
     port: u16,
     method: &str,
@@ -337,46 +624,15 @@ fn loopback_http_json(
     body: Option<&str>,
     timeout: Duration,
 ) -> Result<(u16, String), String> {
-    let addr: SocketAddr = format!("127.0.0.1:{port}")
-        .parse()
-        .map_err(|e| format!("无效回环地址: {e}"))?;
-    let mut stream = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|e| format!("连接 127.0.0.1:{port} 失败: {e}"))?;
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
-
-    let payload = body.unwrap_or("");
-    let mut req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Instance-Token: {instance_token}\r\nConnection: close\r\n"
-    );
-    if !payload.is_empty() {
-        req.push_str("Content-Type: application/json\r\n");
-        req.push_str(&format!("Content-Length: {}\r\n", payload.len()));
-    } else if method == "POST" {
-        req.push_str("Content-Length: 0\r\n");
-    }
-    req.push_str("\r\n");
-    req.push_str(payload);
-
-    stream
-        .write_all(req.as_bytes())
-        .map_err(|e| format!("发送请求失败: {e}"))?;
-
-    let mut raw = String::new();
-    stream
-        .read_to_string(&mut raw)
-        .map_err(|e| format!("读取响应失败: {e}"))?;
-
-    let (head, body_part) = raw
-        .split_once("\r\n\r\n")
-        .ok_or_else(|| "无效 HTTP 响应格式".to_string())?;
-    let status_code = head
-        .lines()
-        .next()
-        .and_then(|l| l.split_whitespace().nth(1))
-        .and_then(|s| s.parse::<u16>().ok())
-        .unwrap_or(0);
-    Ok((status_code, body_part.to_string()))
+    loopback_http_json_with_limit(
+        port,
+        method,
+        path,
+        instance_token,
+        body,
+        timeout,
+        MAX_LOOPBACK_RESPONSE_BYTES,
+    )
 }
 
 fn verify_backend_health(ready: &ReadyEvent, expected_pid: u32, token: &str) -> Result<(), String> {
@@ -391,8 +647,8 @@ fn verify_backend_health(ready: &ReadyEvent, expected_pid: u32, token: &str) -> 
     if status != 200 {
         return Err(format!("健康检查返回异常状态码 HTTP {status}"));
     }
-    let parsed: HealthResponse =
-        serde_json::from_str(&body).map_err(|e| format!("解析 /api/health 响应失败: {e}"))?;
+    let parsed: HealthResponse = serde_json::from_str(&body)
+        .map_err(|e| sanitize_log_line(&format!("解析 /api/health 响应失败: {e}"), token))?;
     if !parsed.ok || !parsed.ready {
         return Err("后端报告尚未就绪".to_string());
     }
@@ -426,8 +682,8 @@ fn request_desktop_ticket(port: u16, token: &str) -> Result<String, String> {
     if status != 200 {
         return Err(format!("申请桌面访问票据失败 (HTTP {status})"));
     }
-    let parsed: TicketResponse =
-        serde_json::from_str(&body).map_err(|e| format!("解析票据响应失败: {e}"))?;
+    let parsed: TicketResponse = serde_json::from_str(&body)
+        .map_err(|e| sanitize_log_line(&format!("解析票据响应失败: {e}"), token))?;
     if !parsed.ok {
         return Err("后端拒绝签发桌面访问票据".to_string());
     }
@@ -726,6 +982,77 @@ fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
+fn start_once(
+    project_root: &Path,
+    data_dir: &Path,
+    next_gen: u64,
+    tx: Sender<BackendCmd>,
+) -> Result<(ManagedChild, ActiveRuntime, String), StartFailure> {
+    let token = generate_random_hex_token();
+    let (mut managed, ready_rx) =
+        spawn_managed_node(project_root, data_dir, next_gen, &token, tx).map_err(|err| {
+            StartFailure {
+                reason: IntentionalStopReason::HandshakeTimeout,
+                message: sanitize_log_line(&err, &token),
+            }
+        })?;
+    let expected_pid = managed.pid;
+
+    let ready = match ready_rx.recv_timeout(STARTUP_TIMEOUT) {
+        Ok(evt) => evt,
+        Err(_) => {
+            terminate_managed_child(&mut managed, None);
+            drop(managed);
+            return Err(StartFailure {
+                reason: IntentionalStopReason::HandshakeTimeout,
+                message: "等待后端握手信号超时（15 秒）。请检查数据目录是否被占用或查看 logs/web-bridge.log。".to_string(),
+            });
+        }
+    };
+
+    if let Err(err) = verify_backend_health(&ready, expected_pid, &token) {
+        terminate_managed_child(&mut managed, None);
+        drop(managed);
+        return Err(StartFailure {
+            reason: IntentionalStopReason::HealthCheckFailed,
+            message: format!("后端健康核验失败：{}", sanitize_log_line(&err, &token)),
+        });
+    }
+
+    let ticket = match request_desktop_ticket(ready.port, &token) {
+        Ok(t) => t,
+        Err(err) => {
+            terminate_managed_child(&mut managed, None);
+            drop(managed);
+            return Err(StartFailure {
+                reason: IntentionalStopReason::TicketRequestFailed,
+                message: sanitize_log_line(&err, &token),
+            });
+        }
+    };
+
+    let rt = ActiveRuntime {
+        port: ready.port,
+        pid: ready.pid,
+        boot_id: ready.boot_id,
+        version: ready.version,
+        instance_token: token,
+        started_at: Instant::now(),
+    };
+    let nav_url = format!("http://127.0.0.1:{}/?ticket={}", ready.port, ticket);
+    Ok((managed, rt, nav_url))
+}
+
+fn schedule_delayed_restart(tx: &Sender<BackendCmd>, expected_gen: u64, delay_secs: u64) {
+    let delay_tx = tx.clone();
+    thread::spawn(move || {
+        thread::sleep(Duration::from_secs(delay_secs));
+        let _ = delay_tx.send(BackendCmd::DelayedCrashRestart {
+            generation: expected_gen,
+        });
+    });
+}
+
 fn run_control_loop(
     app: AppHandle,
     project_root: PathBuf,
@@ -734,9 +1061,7 @@ fn run_control_loop(
     rx: Receiver<BackendCmd>,
     shared: Arc<Mutex<SharedSnapshot>>,
 ) {
-    let mut phase = BackendPhase::Starting;
-    let mut generation: u64 = 0;
-    let mut crash_retries: u32 = 0;
+    let mut engine = LifecycleEngine::new();
     let mut current_child: Option<ManagedChild> = None;
     let mut active_rt: Option<ActiveRuntime> = None;
 
@@ -747,73 +1072,57 @@ fn run_control_loop(
         }
     };
 
-    let start_once = |next_gen: u64,
-                      phase_ref: &mut BackendPhase,
-                      child_ref: &mut Option<ManagedChild>,
-                      rt_ref: &mut Option<ActiveRuntime>|
-     -> Result<(), String> {
-        let token = generate_random_hex_token();
-        let (mut managed, ready_rx) =
-            spawn_managed_node(&project_root, &data_dir, next_gen, &token, tx.clone())?;
-        let expected_pid = managed.pid;
-
-        let ready = match ready_rx.recv_timeout(STARTUP_TIMEOUT) {
-            Ok(evt) => evt,
-            Err(_) => {
-                terminate_managed_child(&mut managed, None);
-                return Err("等待后端握手信号超时（15 秒）。请检查数据目录是否被占用或查看 logs/web-bridge.log。".to_string());
+    let apply_effect = |effect: LifecycleEffect, app_ref: &AppHandle, tx_ref: &Sender<BackendCmd>| {
+        match effect {
+            LifecycleEffect::Ignore => {}
+            LifecycleEffect::ScheduleDelayedRestart {
+                generation: expected_gen,
+                delay_secs,
+            } => {
+                schedule_delayed_restart(tx_ref, expected_gen, delay_secs);
             }
-        };
-
-        if let Err(err) = verify_backend_health(&ready, expected_pid, &token) {
-            terminate_managed_child(&mut managed, None);
-            return Err(format!("后端健康核验失败：{err}"));
+            LifecycleEffect::ShowError {
+                title,
+                detail,
+                allow_retry,
+            } => {
+                show_error_page(app_ref, &title, &detail, allow_retry);
+            }
+            LifecycleEffect::StartGeneration { .. } => {}
         }
-
-        let ticket = match request_desktop_ticket(ready.port, &token) {
-            Ok(t) => t,
-            Err(err) => {
-                terminate_managed_child(&mut managed, None);
-                return Err(err);
-            }
-        };
-
-        let rt = ActiveRuntime {
-            port: ready.port,
-            pid: ready.pid,
-            boot_id: ready.boot_id,
-            version: ready.version,
-            instance_token: token,
-            started_at: Instant::now(),
-        };
-        *phase_ref = BackendPhase::Running;
-        *child_ref = Some(managed);
-        *rt_ref = Some(rt.clone());
-        sync_shared(BackendPhase::Running, Some(rt));
-
-        let nav_url = format!("http://127.0.0.1:{}/?ticket={}", ready.port, ticket);
-        navigate_and_show(&app, &nav_url);
-        Ok(())
     };
 
     for cmd in rx {
         match cmd {
             BackendCmd::StartInitial | BackendCmd::ManualRetry => {
-                if phase == BackendPhase::Stopping || phase == BackendPhase::Stopped {
+                let has_old = current_child.is_some();
+                let Some(next_gen) = engine.begin_start_or_retry(has_old) else {
                     continue;
-                }
+                };
                 if let Some(mut old) = current_child.take() {
                     terminate_managed_child(&mut old, active_rt.as_ref());
                 }
                 active_rt = None;
-                crash_retries = 0;
-                generation += 1;
-                phase = BackendPhase::Starting;
-                sync_shared(phase, None);
-                if let Err(err) = start_once(generation, &mut phase, &mut current_child, &mut active_rt) {
-                    phase = BackendPhase::Failed;
-                    sync_shared(phase, None);
-                    show_error_page(&app, "人机工作室后端启动失败", &err, true);
+                sync_shared(engine.phase, None);
+                match start_once(&project_root, &data_dir, next_gen, tx.clone()) {
+                    Ok((managed, rt, nav_url)) => {
+                        engine.on_start_succeeded(next_gen);
+                        current_child = Some(managed);
+                        active_rt = Some(rt.clone());
+                        sync_shared(engine.phase, Some(rt));
+                        navigate_and_show(&app, &nav_url);
+                    }
+                    Err(failure) => {
+                        let effect = engine.on_start_failed(
+                            next_gen,
+                            failure.reason,
+                            "人机工作室后端启动失败".to_string(),
+                            failure.message,
+                            false,
+                        );
+                        sync_shared(engine.phase, None);
+                        apply_effect(effect, &app, &tx);
+                    }
                 }
             }
 
@@ -821,113 +1130,417 @@ fn run_control_loop(
                 generation: exited_gen,
                 exit_code,
             } => {
-                // Strictly ignore stale events from superseded generations
-                if exited_gen != generation {
-                    continue;
-                }
-                let prev_started_at = active_rt.as_ref().map(|r| r.started_at);
-                current_child = None;
-                active_rt = None;
-
-                if phase == BackendPhase::Stopping || phase == BackendPhase::Stopped {
-                    phase = BackendPhase::Stopped;
-                    sync_shared(phase, None);
-                    continue;
-                }
-
-                // Exit code 75: desktop /api/restart requested -> respawn immediately
-                if exit_code == Some(RESTART_EXIT_CODE) {
-                    crash_retries = 0;
-                    generation += 1;
-                    phase = BackendPhase::Restarting;
-                    sync_shared(phase, None);
-                    if let Err(err) = start_once(generation, &mut phase, &mut current_child, &mut active_rt) {
-                        phase = BackendPhase::Failed;
-                        sync_shared(phase, None);
-                        show_error_page(&app, "后端重启失败", &err, true);
-                    }
-                    continue;
-                }
-
-                // Exit code 0 while Running (e.g. user clicked shutdown in sidebar) -> do not resurrect
-                if exit_code == Some(0) && phase == BackendPhase::Running {
-                    phase = BackendPhase::Stopped;
-                    sync_shared(phase, None);
-                    continue;
-                }
-
-                // Unexpected crash -> exponential backoff up to MAX_CRASH_RETRIES
-                if let Some(started) = prev_started_at {
-                    if started.elapsed() >= STABLE_RUNTIME_RESET {
-                        crash_retries = 0;
-                    }
-                }
-
-                if crash_retries < MAX_CRASH_RETRIES {
-                    crash_retries += 1;
-                    let delay_secs = 1u64 << (crash_retries - 1); // 1s, 2s, 4s
-                    phase = BackendPhase::Restarting;
-                    sync_shared(phase, None);
-                    let delay_tx = tx.clone();
-                    let expected_gen = generation;
-                    thread::spawn(move || {
-                        thread::sleep(Duration::from_secs(delay_secs));
-                        let _ = delay_tx.send(BackendCmd::DelayedCrashRestart {
-                            generation: expected_gen,
-                        });
-                    });
+                let uptime = if current_child
+                    .as_ref()
+                    .is_some_and(|c| c.generation == exited_gen)
+                {
+                    current_child = None;
+                    active_rt.take().map(|r| r.started_at.elapsed())
                 } else {
-                    phase = BackendPhase::Failed;
-                    sync_shared(phase, None);
-                    show_error_page(
-                        &app,
-                        "后端服务异常退出且自动恢复已达上限",
-                        &format!(
-                            "本地 Node 后端意外退出（退出码 {:?}），已连续自动重试 {MAX_CRASH_RETRIES} 次均未恢复。请检查 logs/web-bridge.log 后点击下方按钮重试。",
-                            exit_code
-                        ),
-                        true,
-                    );
+                    None
+                };
+
+                let effect = engine.on_child_exited(exited_gen, exit_code, uptime);
+                match effect {
+                    LifecycleEffect::StartGeneration {
+                        generation: restart_gen,
+                    } => {
+                        sync_shared(engine.phase, None);
+                        match start_once(&project_root, &data_dir, restart_gen, tx.clone()) {
+                            Ok((managed, rt, nav_url)) => {
+                                engine.on_start_succeeded(restart_gen);
+                                current_child = Some(managed);
+                                active_rt = Some(rt.clone());
+                                sync_shared(engine.phase, Some(rt));
+                                navigate_and_show(&app, &nav_url);
+                            }
+                            Err(failure) => {
+                                let fail_effect = engine.on_start_failed(
+                                    restart_gen,
+                                    failure.reason,
+                                    "后端重启失败".to_string(),
+                                    failure.message,
+                                    false,
+                                );
+                                sync_shared(engine.phase, None);
+                                apply_effect(fail_effect, &app, &tx);
+                            }
+                        }
+                    }
+                    other => {
+                        sync_shared(engine.phase, active_rt.clone());
+                        apply_effect(other, &app, &tx);
+                    }
                 }
             }
 
-            BackendCmd::DelayedCrashRestart { generation: scheduled_gen } => {
-                if scheduled_gen != generation || phase != BackendPhase::Restarting {
+            BackendCmd::DelayedCrashRestart {
+                generation: scheduled_gen,
+            } => {
+                let Some(next_gen) = engine.on_delayed_crash_restart(scheduled_gen) else {
                     continue;
-                }
-                generation += 1;
-                if let Err(err) = start_once(generation, &mut phase, &mut current_child, &mut active_rt) {
-                    if crash_retries < MAX_CRASH_RETRIES {
-                        crash_retries += 1;
-                        let delay_secs = 1u64 << (crash_retries - 1);
-                        let delay_tx = tx.clone();
-                        let expected_gen = generation;
-                        thread::spawn(move || {
-                            thread::sleep(Duration::from_secs(delay_secs));
-                            let _ = delay_tx.send(BackendCmd::DelayedCrashRestart {
-                                generation: expected_gen,
-                            });
-                        });
-                    } else {
-                        phase = BackendPhase::Failed;
-                        sync_shared(phase, None);
-                        show_error_page(&app, "后端服务重启失败", &err, true);
+                };
+                match start_once(&project_root, &data_dir, next_gen, tx.clone()) {
+                    Ok((managed, rt, nav_url)) => {
+                        engine.on_start_succeeded(next_gen);
+                        current_child = Some(managed);
+                        active_rt = Some(rt.clone());
+                        sync_shared(engine.phase, Some(rt));
+                        navigate_and_show(&app, &nav_url);
+                    }
+                    Err(failure) => {
+                        let effect = engine.on_start_failed(
+                            next_gen,
+                            failure.reason,
+                            "后端服务重启失败".to_string(),
+                            failure.message,
+                            true,
+                        );
+                        sync_shared(engine.phase, None);
+                        apply_effect(effect, &app, &tx);
                     }
                 }
             }
 
             BackendCmd::Shutdown { ack } => {
-                phase = BackendPhase::Stopping;
-                sync_shared(phase, None);
+                let has_child = current_child.is_some();
+                engine.on_shutdown(has_child);
+                sync_shared(engine.phase, None);
                 if let Some(mut child) = current_child.take() {
                     terminate_managed_child(&mut child, active_rt.as_ref());
                 }
                 active_rt = None;
-                phase = BackendPhase::Stopped;
-                sync_shared(phase, None);
+                engine.on_shutdown_complete();
+                sync_shared(engine.phase, None);
                 let _ = ack.send(());
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    fn spawn_one_shot_http_server<F>(handler: F) -> (u16, thread::JoinHandle<String>)
+    where
+        F: FnOnce(u16, &mut std::net::TcpStream) + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback test server");
+        let port = listener.local_addr().expect("local addr").port();
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept client");
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut buf = [0u8; 4096];
+            let mut req = String::new();
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) => break,
+                    Ok(n) => {
+                        req.push_str(&String::from_utf8_lossy(&buf[..n]));
+                        if req.contains("\r\n\r\n") {
+                            break;
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+            handler(port, &mut stream);
+            req
+        });
+        (port, handle)
+    }
+
+    fn sample_ready(port: u16, pid: u32, boot_id: &str) -> ReadyEvent {
+        ReadyEvent {
+            event: "ready".to_string(),
+            service: SERVICE_NAME.to_string(),
+            version: "0.1.7".to_string(),
+            mode: "desktop".to_string(),
+            pid,
+            port,
+            boot_id: boot_id.to_string(),
+        }
+    }
+
+    #[test]
+    fn loopback_http_accepts_content_length_and_sends_instance_token() {
+        let token = "tok_test_0123456789abcdef";
+        let (port, handle) = spawn_one_shot_http_server(|p, stream| {
+            let body = format!(
+                r#"{{"ok":true,"ready":true,"service":"{SERVICE_NAME}","version":"0.1.7","mode":"desktop","pid":4242,"port":{p},"bootId":"boot_cl"}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let ready = sample_ready(port, 4242, "boot_cl");
+        verify_backend_health(&ready, 4242, token).expect("content-length health check succeeds");
+        let req = handle.join().expect("server thread joined");
+        assert!(req.to_ascii_lowercase().contains(&format!("x-instance-token: {token}")));
+    }
+
+    #[test]
+    fn loopback_http_decodes_chunked_transfer_encoding() {
+        let (port, handle) = spawn_one_shot_http_server(|p, stream| {
+            let part1 = format!(r#"{{"ok":true,"ready":true,"service":"{SERVICE_NAME}","#);
+            let part2 = format!(
+                r#""version":"0.1.7","mode":"desktop","pid":7331,"port":{p},"bootId":"boot_chunked"}}"#
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{part1}\r\n{:x}\r\n{part2}\r\n0\r\n\r\n",
+                part1.len(),
+                part2.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let ready = sample_ready(port, 7331, "boot_chunked");
+        verify_backend_health(&ready, 7331, "tok_chunked").expect("chunked health check succeeds");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn loopback_http_rejects_redirect_status() {
+        let (port, handle) = spawn_one_shot_http_server(|_, stream| {
+            let resp = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/evil\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let err = loopback_http_json(
+            port,
+            "GET",
+            "/api/health",
+            "tok_redir",
+            None,
+            Duration::from_secs(2),
+        )
+        .expect_err("redirect must be rejected");
+        assert!(err.contains("重定向"), "unexpected error: {err}");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn loopback_http_handles_timeout() {
+        let (port, handle) = spawn_one_shot_http_server(|_, _stream| {
+            thread::sleep(Duration::from_millis(600));
+        });
+
+        let start = Instant::now();
+        let err = loopback_http_json(
+            port,
+            "GET",
+            "/api/health",
+            "tok_timeout",
+            None,
+            Duration::from_millis(150),
+        )
+        .expect_err("slow server must time out");
+        assert!(start.elapsed() < Duration::from_secs(2));
+        assert!(err.contains("超时"), "unexpected error: {err}");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn loopback_http_returns_non_200_and_health_rejects() {
+        let (port, handle) = spawn_one_shot_http_server(|_, stream| {
+            let body = r#"{"ok":false,"error":"denied"}"#;
+            let resp = format!(
+                "HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let (status, body) = loopback_http_json(
+            port,
+            "POST",
+            "/api/desktop/ticket",
+            "tok_500",
+            Some("{}"),
+            Duration::from_secs(2),
+        )
+        .expect("non-200 status returned cleanly");
+        assert_eq!(status, 500);
+        assert!(body.contains("denied"));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn loopback_http_health_rejects_malformed_json() {
+        let (port, handle) = spawn_one_shot_http_server(|_, stream| {
+            let body = "{not-valid-json";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let ready = sample_ready(port, 123, "boot_badjson");
+        let err = verify_backend_health(&ready, 123, "tok_badjson")
+            .expect_err("malformed json must fail");
+        assert!(err.contains("解析 /api/health 响应失败"), "unexpected error: {err}");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn loopback_http_rejects_oversized_response_body() {
+        let (port, handle) = spawn_one_shot_http_server(|_, stream| {
+            let body = "x".repeat(2048);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let err = loopback_http_json_with_limit(
+            port,
+            "GET",
+            "/api/health",
+            "tok_big",
+            None,
+            Duration::from_secs(2),
+            128,
+        )
+        .expect_err("oversized body must be rejected");
+        assert!(
+            err.contains("安全上限") || err.contains("128"),
+            "unexpected error: {err}"
+        );
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn sanitize_log_line_redacts_tokens_and_tickets() {
+        let raw = "err tok_abc123 ticket=dtk_secret999 sess=dsess_xyz789";
+        let safe = sanitize_log_line(raw, "tok_abc123");
+        assert!(!safe.contains("tok_abc123"));
+        assert!(!safe.contains("dtk_secret999"));
+        assert!(!safe.contains("dsess_xyz789"));
+        assert!(safe.contains("[REDACTED_TOKEN]"));
+        assert!(safe.contains("dtk_[REDACTED]"));
+        assert!(safe.contains("dsess_[REDACTED]"));
+    }
+
+    #[test]
+    fn lifecycle_ignores_late_exit_after_health_failure_and_preserves_error() {
+        let mut engine = LifecycleEngine::new();
+        assert_eq!(engine.begin_start_or_retry(false), Some(1));
+
+        let real_err = "后端健康核验失败：模拟 chunked 故障".to_string();
+        let eff = engine.on_start_failed(
+            1,
+            IntentionalStopReason::HealthCheckFailed,
+            "人机工作室后端启动失败".to_string(),
+            real_err.clone(),
+            false,
+        );
+        assert!(matches!(eff, LifecycleEffect::ShowError { allow_retry: true, .. }));
+        assert_eq!(engine.phase, BackendPhase::Failed);
+        assert_eq!(engine.crash_retries, 0);
+
+        // Late exit code 0 from intentionally killed child must NOT trigger backoff or overwrite error
+        assert_eq!(
+            engine.on_child_exited(1, Some(0), None),
+            LifecycleEffect::Ignore
+        );
+        assert_eq!(engine.phase, BackendPhase::Failed);
+        assert_eq!(engine.crash_retries, 0);
+        assert_eq!(
+            engine.last_error.as_ref().map(|(_, d)| d.as_str()),
+            Some(real_err.as_str())
+        );
+
+        // Manual retry starts clean generation 2 and ignores stray generation 1 exits
+        assert_eq!(engine.begin_start_or_retry(false), Some(2));
+        assert_eq!(engine.phase, BackendPhase::Starting);
+        engine.on_start_succeeded(2);
+        assert_eq!(engine.phase, BackendPhase::Running);
+        assert_eq!(engine.last_error, None);
+        assert_eq!(
+            engine.on_child_exited(1, Some(1), None),
+            LifecycleEffect::Ignore
+        );
+        assert_eq!(engine.phase, BackendPhase::Running);
+    }
+
+    #[test]
+    fn lifecycle_suppresses_exit_for_timeout_and_ticket_failures_and_keeps_failed_locked() {
+        for reason in [
+            IntentionalStopReason::HandshakeTimeout,
+            IntentionalStopReason::TicketRequestFailed,
+        ] {
+            let mut engine = LifecycleEngine::new();
+            assert_eq!(engine.begin_start_or_retry(false), Some(1));
+            let _ = engine.on_start_failed(1, reason, "fail".to_string(), "detail".to_string(), false);
+            assert_eq!(engine.on_child_exited(1, Some(0), None), LifecycleEffect::Ignore);
+            assert_eq!(engine.on_child_exited(1, Some(1), None), LifecycleEffect::Ignore);
+            assert_eq!(engine.phase, BackendPhase::Failed);
+            assert_eq!(engine.crash_retries, 0);
+        }
+    }
+
+    #[test]
+    fn lifecycle_keeps_crash_backoff_graceful_stop_and_exit_75_restart() {
+        let mut engine = LifecycleEngine::new();
+        assert_eq!(engine.begin_start_or_retry(false), Some(1));
+        engine.on_start_succeeded(1);
+
+        // Exit 75 triggers immediate restart generation without consuming retries
+        assert_eq!(
+            engine.on_child_exited(1, Some(RESTART_EXIT_CODE), Some(Duration::from_secs(5))),
+            LifecycleEffect::StartGeneration { generation: 2 }
+        );
+        engine.on_start_succeeded(2);
+        assert_eq!(engine.crash_retries, 0);
+
+        // Unexpected crashes use 1s, 2s, 4s backoff then enter Failed
+        assert_eq!(
+            engine.on_child_exited(2, Some(1), Some(Duration::from_secs(2))),
+            LifecycleEffect::ScheduleDelayedRestart {
+                generation: 2,
+                delay_secs: 1,
+            }
+        );
+        assert_eq!(engine.on_delayed_crash_restart(2), Some(3));
+        assert_eq!(
+            engine.on_child_exited(3, Some(1), None),
+            LifecycleEffect::ScheduleDelayedRestart {
+                generation: 3,
+                delay_secs: 2,
+            }
+        );
+        assert_eq!(engine.on_delayed_crash_restart(3), Some(4));
+        assert_eq!(
+            engine.on_child_exited(4, Some(1), None),
+            LifecycleEffect::ScheduleDelayedRestart {
+                generation: 4,
+                delay_secs: 4,
+            }
+        );
+        assert_eq!(engine.on_delayed_crash_restart(4), Some(5));
+        assert!(matches!(
+            engine.on_child_exited(5, Some(1), None),
+            LifecycleEffect::ShowError { .. }
+        ));
+        assert_eq!(engine.phase, BackendPhase::Failed);
+
+        // Graceful exit 0 while Running transitions cleanly to Stopped
+        let mut graceful = LifecycleEngine::new();
+        assert_eq!(graceful.begin_start_or_retry(false), Some(1));
+        graceful.on_start_succeeded(1);
+        assert_eq!(
+            graceful.on_child_exited(1, Some(0), Some(Duration::from_secs(10))),
+            LifecycleEffect::Ignore
+        );
+        assert_eq!(graceful.phase, BackendPhase::Stopped);
     }
 }

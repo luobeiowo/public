@@ -30,6 +30,14 @@ export const BROADCAST_ALIASES = Object.freeze({
 const AGENT_ID_RE = /^[a-z][a-z0-9_-]{1,23}$/;
 const SECRET_KEY_RE = /^(api_?key|.*_?apikey|secret|token|password|passwd|authorization|cookie|credential|private_?key)$/i;
 const SHELL_META_RE = /[;&|`$\r\n]/;
+const PLACEHOLDER_KEY_RE = /^(YOUR_|PLACEHOLDER|DUMMY|REDACTED|EXAMPLE)/i;
+
+function isConfiguredApiKey(val) {
+  if (typeof val !== 'string') return false;
+  const trimmed = val.trim();
+  if (!trimmed) return false;
+  return !PLACEHOLDER_KEY_RE.test(trimmed);
+}
 
 const DEFAULT_MAX_LEVEL_BY_DRIVER = Object.freeze({
   antigravity: 'L3',
@@ -169,6 +177,9 @@ export function validateRosterMember(raw, { selfPort = 18960 } = {}) {
     driver,
     model,
     ...(baseUrl ? { baseUrl } : {}),
+    ...(driver === 'openai-compat' && raw.requireApiKey !== undefined
+      ? { requireApiKey: Boolean(raw.requireApiKey) }
+      : {}),
     ...(command ? { command } : {}),
     ...(args.length > 0 ? { args } : {}),
     maxGrantLevel: rawMax,
@@ -265,7 +276,7 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
       Boolean(legacyExists) ||
       Boolean(profiles && typeof profiles === 'object' && Object.keys(profiles).some((k) => !RESERVED_AGENT_IDS.has(k))) ||
       (Array.isArray(customAgents) && customAgents.length > 0) ||
-      Boolean(secrets?.deepseekApiKey);
+      isConfiguredApiKey(secrets?.deepseekApiKey);
 
     if (!hasLegacy) {
       const empty = persist(buildEmptyRoster());

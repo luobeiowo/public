@@ -62,9 +62,9 @@ function extractCookies(setCookieHeader) {
 }
 
 test('version sync script passes for current version and rejects mismatched release tag', () => {
-  const okRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.6' });
+  const okRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.7' });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.version, '0.1.6');
+  assert.equal(okRes.version, '0.1.7');
 
   const badRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.5' });
   assert.equal(badRes.ok, false);
@@ -122,13 +122,15 @@ test('desktop mode enforces instance_token, single-use ticket, Origin/Host check
     const rawRt = fs.readFileSync(path.join(dataDir, 'runtime.json'), 'utf8');
     assert.equal(rawRt.includes(token), false);
 
-    // Health with valid instance token returns pid; with invalid token returns 401
+    // Health with valid instance token returns pid and explicit Content-Length (no chunked)
     const hOk = await httpReq(`${info.url}/api/health`, {
       headers: { 'X-Instance-Token': token },
     });
     assert.equal(hOk.statusCode, 200);
+    assert.equal(hOk.headers['content-length'], String(Buffer.byteLength(hOk.text, 'utf8')));
+    assert.equal(hOk.headers['transfer-encoding'], undefined);
     assert.equal(hOk.json?.service, SERVICE_NAME);
-    assert.equal(hOk.json?.version, '0.1.6');
+    assert.equal(hOk.json?.version, '0.1.7');
     assert.equal(hOk.json?.bootId, info.bootId);
     assert.equal(hOk.json?.pid, process.pid);
 
@@ -141,12 +143,14 @@ test('desktop mode enforces instance_token, single-use ticket, Origin/Host check
     const unauthState = await httpReq(`${info.url}/api/state`);
     assert.equal(unauthState.statusCode, 401);
 
-    // Issue single-use ticket via management token
+    // Issue single-use ticket via management token (explicit Content-Length, no chunked)
     const tkRes = await httpReq(`${info.url}/api/desktop/ticket`, {
       method: 'POST',
       headers: { 'X-Instance-Token': token },
     });
     assert.equal(tkRes.statusCode, 200);
+    assert.equal(tkRes.headers['content-length'], String(Buffer.byteLength(tkRes.text, 'utf8')));
+    assert.equal(tkRes.headers['transfer-encoding'], undefined);
     const ticket = tkRes.json?.ticket;
     assert.ok(ticket);
 
@@ -194,6 +198,16 @@ test('desktop mode enforces instance_token, single-use ticket, Origin/Host check
         }),
       (err) => err?.errorCode === 'DATA_DIR_LOCKED'
     );
+
+    // Verify /api/shutdown emits exact Content-Length and avoids chunked encoding
+    const shutdownRes = await httpReq(`${info.url}/api/shutdown`, {
+      method: 'POST',
+      headers: { 'X-Instance-Token': token },
+      body: {},
+    });
+    assert.equal(shutdownRes.statusCode, 200);
+    assert.equal(shutdownRes.headers['content-length'], String(Buffer.byteLength(shutdownRes.text, 'utf8')));
+    assert.equal(shutdownRes.headers['transfer-encoding'], undefined);
   } finally {
     await srv.close();
   }

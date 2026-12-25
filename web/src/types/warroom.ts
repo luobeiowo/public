@@ -341,10 +341,23 @@ export interface EscapeHatchApiResponse {
   health: EscapeHatchHealth | null
 }
 
+export interface OnboardingMissingMember {
+  id: string
+  displayName: string
+  driver: string
+  reason: string
+  hint: string
+}
+
 export interface OnboardingState {
   needsSetup: boolean
   hasSecretsFile: boolean
   hasAnyApiKey: boolean
   hasRoster: boolean
   demoMode: boolean
+  statusMode?: 'ready' | 'needs_setup' | 'config_issue'
+  hasUsableMember?: boolean
+  usableMemberIds?: string[]
+  configIssue?: boolean
+  missingConfigMembers?: OnboardingMissingMember[]
 }

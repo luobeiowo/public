@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react'
 import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
-import { Sparkles, Settings2, Terminal, X } from 'lucide-react'
+import { AlertTriangle, Sparkles, Settings2, Terminal, X } from 'lucide-react'
 import { apiPost } from '../lib/api'
 import type { OnboardingState } from '../types/warroom'
 
@@ -10,34 +10,101 @@ interface OnboardingBannerProps {
   onRefresh: () => Promise<void>
 }
 
-const DISMISS_STORAGE_KEY = 'warroom_onboarding_dismissed'
+const DISMISS_SETUP_KEY = 'warroom_onboarding_dismissed'
+const DISMISS_ISSUE_KEY = 'warroom_config_issue_dismissed'
 
-function readDismissedFlag(): boolean {
+function readDismissedFlag(key: string): boolean {
   try {
-    return window.sessionStorage.getItem(DISMISS_STORAGE_KEY) === '1'
+    return window.sessionStorage.getItem(key) === '1'
   } catch {
     return false
   }
 }
 
 export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: OnboardingBannerProps) {
-  const [dismissed, setDismissed] = useState<boolean>(readDismissedFlag)
+  const [setupDismissed, setSetupDismissed] = useState<boolean>(() => readDismissedFlag(DISMISS_SETUP_KEY))
+  const [issueDismissed, setIssueDismissed] = useState<boolean>(() => readDismissedFlag(DISMISS_ISSUE_KEY))
   const [activating, setActivating] = useState(false)
   const [notice, setNotice] = useState<{ ok: boolean; text: string } | null>(null)
   const clearNotice = useCallback(() => setNotice(null), [])
   useAutoClearNotice(notice, clearNotice)
 
-  if (!onboarding?.needsSetup || dismissed) {
+  if (!onboarding) {
+    return null
+  }
+
+  function persistDismiss(key: string, setter: (v: boolean) => void) {
+    try {
+      window.sessionStorage.setItem(key, '1')
+    } catch {
+      // sessionStorage 不可用时仅在当前组件状态关闭
+    }
+    setter(true)
+  }
+
+  if (!onboarding.needsSetup && onboarding.configIssue) {
+    if (issueDismissed) return null
+    const missing = onboarding.missingConfigMembers ?? []
+    const noUsable = onboarding.hasUsableMember === false
+    return (
+      <section className="shrink-0 bg-sky-50/95 border-b border-sky-200/80 px-4 py-2.5 text-stone-800">
+        <div className="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+          <div className="flex items-start gap-2 min-w-0">
+            <AlertTriangle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+            <div className="min-w-0 space-y-1">
+              <div className="text-xs font-semibold text-sky-950">
+                {noUsable
+                  ? '已配置的团队成员缺少必要凭据或本地运行环境'
+                  : '部分已启用成员缺少必要配置（其余可用成员可正常运行）'}
+              </div>
+              {missing.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {missing.map((m) => (
+                    <span
+                      key={m.id}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-sky-200/90 text-[11px] text-stone-700"
+                    >
+                      <span className="font-medium text-stone-900">{m.displayName}</span>
+                      <span className="text-stone-400">({m.driver})</span>
+                      <span className="text-sky-700">：{m.hint}</span>
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <p className="text-[11px] text-sky-900/80">
+                  当前名册中的所有成员均已停用，请在设置中启用至少一位成员。
+                </p>
+              )}
+            </div>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer transition"
+            >
+              前往设置补全配置
+            </button>
+            <button
+              type="button"
+              onClick={() => persistDismiss(DISMISS_ISSUE_KEY, setIssueDismissed)}
+              className="px-2 py-1 rounded-lg border border-sky-200 bg-white/80 hover:bg-white text-[11px] text-sky-900 flex items-center gap-1 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+              <span>本会话隐藏</span>
+            </button>
+          </div>
+        </div>
+      </section>
+    )
+  }
+
+  if (!onboarding.needsSetup || setupDismissed) {
     return null
   }
 
   function handleDismiss() {
-    try {
-      window.sessionStorage.setItem(DISMISS_STORAGE_KEY, '1')
-    } catch {
-      // sessionStorage 不可用时仅在当前组件状态关闭
-    }
-    setDismissed(true)
+    persistDismiss(DISMISS_SETUP_KEY, setSetupDismissed)
   }
 
   async function handleEnableDemo() {

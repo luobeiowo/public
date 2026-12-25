@@ -204,6 +204,11 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
       hasAnyApiKey: false,
       hasRoster: false,
       demoMode: false,
+      statusMode: 'needs_setup',
+      hasUsableMember: false,
+      usableMemberIds: [],
+      configIssue: false,
+      missingConfigMembers: [],
     });
 
     // Placeholder-only secrets still count as unconfigured
@@ -253,10 +258,165 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     assert.equal(sCfg.json.onboarding.hasAnyApiKey, true);
     assert.equal(sCfg.json.onboarding.needsSetup, false);
     assert.equal(sCfg.json.onboarding.demoMode, false);
+    assert.equal(sCfg.json.onboarding.statusMode, 'ready');
+    assert.equal(sCfg.json.onboarding.configIssue, false);
   } finally {
     await emptySrv.close();
     await configuredSrv.close();
     fs.rmSync(emptyRoot, { recursive: true, force: true });
     fs.rmSync(configuredRoot, { recursive: true, force: true });
+  }
+});
+
+test('fresh empty dataDir without adapters option keeps roster empty and allows one-click Demo', async () => {
+  const dataDir = makeTempDir('warroom-onboard-portable-');
+  const srv = createWarroomServer({
+    host: '127.0.0.1',
+    port: 0,
+    dataDir,
+    isCodexAvailable: false,
+    demoDelayMs: 0,
+  });
+
+  try {
+    await srv.start();
+    const base = `http://127.0.0.1:${srv.server.address().port}`;
+
+    // Verify roster.json was NOT falsely pre-seeded with hakimi/codex/dafeiyu
+    const rosterDisk = JSON.parse(fs.readFileSync(path.join(dataDir, 'roster.json'), 'utf8'));
+    assert.deepEqual(rosterDisk.members, []);
+
+    const st = await httpJson(`${base}/api/state`);
+    assert.equal(st.statusCode, 200);
+    assert.equal(st.json.onboarding.needsSetup, true);
+    assert.equal(st.json.onboarding.hasRoster, false);
+    assert.equal(st.json.onboarding.configIssue, false);
+    assert.equal(st.json.onboarding.statusMode, 'needs_setup');
+
+    const demo = await httpJson(`${base}/api/onboarding/demo`, { method: 'POST', body: {} });
+    assert.equal(demo.statusCode, 200);
+    assert.equal(demo.json.onboarding.needsSetup, false);
+    assert.equal(demo.json.onboarding.demoMode, true);
+    assert.equal(demo.json.onboarding.statusMode, 'ready');
+    assert.equal(demo.json.onboarding.hasUsableMember, true);
+  } finally {
+    await srv.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test('onboarding distinguishes keyless local members (ready) from remote members missing API keys (config_issue)', async () => {
+  const localRoot = makeTempDir('warroom-onboard-local-');
+  fs.writeFileSync(
+    path.join(localRoot, 'roster.json'),
+    JSON.stringify({
+      version: 1,
+      members: [
+        {
+          id: 'ollama',
+          displayName: 'Local Ollama',
+          driver: 'openai-compat',
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          model: 'llama3',
+          enabled: true,
+        },
+        {
+          id: 'localcli',
+          displayName: 'Local CLI',
+          driver: 'generic-cli',
+          command: 'node',
+          args: ['-v'],
+          enabled: true,
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const localSrv = createIsolatedServer(localRoot, { isCodexAvailable: false });
+
+  const mixedRoot = makeTempDir('warroom-onboard-mixed-');
+  fs.writeFileSync(
+    path.join(mixedRoot, 'roster.json'),
+    JSON.stringify({
+      version: 1,
+      members: [
+        {
+          id: 'ollama',
+          displayName: 'Local Ollama',
+          driver: 'openai-compat',
+          baseUrl: 'http://127.0.0.1:11434/v1',
+          model: 'llama3',
+          enabled: true,
+        },
+        {
+          id: 'remote_llm',
+          displayName: 'Remote LLM',
+          driver: 'openai-compat',
+          baseUrl: 'https://api.example.com/v1',
+          model: 'gpt-4o-mini',
+          enabled: true,
+        },
+        {
+          id: 'dafeiyu',
+          displayName: 'DeepSeek Member',
+          driver: 'deepseek',
+          model: 'deepseek-chat',
+          enabled: true,
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const mixedSrv = createIsolatedServer(mixedRoot, { isCodexAvailable: false });
+
+  try {
+    await localSrv.start();
+    const localBase = `http://127.0.0.1:${localSrv.server.address().port}`;
+    const sLocal = await httpJson(`${localBase}/api/state`);
+    assert.equal(sLocal.statusCode, 200);
+    assert.equal(sLocal.json.onboarding.hasAnyApiKey, false);
+    assert.equal(sLocal.json.onboarding.needsSetup, false);
+    assert.equal(sLocal.json.onboarding.configIssue, false);
+    assert.equal(sLocal.json.onboarding.hasUsableMember, true);
+    assert.equal(sLocal.json.onboarding.statusMode, 'ready');
+    assert.deepEqual(sLocal.json.onboarding.missingConfigMembers, []);
+    assert.deepEqual(sLocal.json.onboarding.usableMemberIds, ['ollama', 'localcli']);
+
+    await mixedSrv.start();
+    const mixedBase = `http://127.0.0.1:${mixedSrv.server.address().port}`;
+    const sMixed = await httpJson(`${mixedBase}/api/state`);
+    assert.equal(sMixed.statusCode, 200);
+    assert.equal(sMixed.json.onboarding.needsSetup, false);
+    assert.equal(sMixed.json.onboarding.configIssue, true);
+    assert.equal(sMixed.json.onboarding.statusMode, 'config_issue');
+    assert.equal(sMixed.json.onboarding.hasUsableMember, true);
+    assert.deepEqual(sMixed.json.onboarding.usableMemberIds, ['ollama']);
+    assert.deepEqual(
+      sMixed.json.onboarding.missingConfigMembers.map((m) => ({ id: m.id, reason: m.reason })),
+      [
+        { id: 'remote_llm', reason: 'missing_api_key' },
+        { id: 'dafeiyu', reason: 'missing_api_key' },
+      ]
+    );
+
+    // Supply valid keys -> configIssue clears back to ready
+    fs.writeFileSync(
+      path.join(mixedRoot, 'secrets.local.json'),
+      JSON.stringify({
+        deepseekApiKey: 'valid-deepseek-test-key',
+        customAgentKeys: { remote_llm: 'valid-remote-test-key' },
+      }),
+      'utf8'
+    );
+    const sFixed = await httpJson(`${mixedBase}/api/state`);
+    assert.equal(sFixed.json.onboarding.configIssue, false);
+    assert.equal(sFixed.json.onboarding.statusMode, 'ready');
+    assert.deepEqual(sFixed.json.onboarding.missingConfigMembers, []);
+    assert.deepEqual(sFixed.json.onboarding.usableMemberIds, ['ollama', 'remote_llm', 'dafeiyu']);
+  } finally {
+    await localSrv.close();
+    await mixedSrv.close();
+    fs.rmSync(localRoot, { recursive: true, force: true });
+    fs.rmSync(mixedRoot, { recursive: true, force: true });
   }
 });

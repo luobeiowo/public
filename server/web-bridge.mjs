@@ -6,7 +6,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createAdapterRegistry } from './adapters/adapter-registry.mjs';
 import { createAntigravityAdapter } from './adapters/antigravity-adapter.mjs';
-import { createCodexAdapter } from './adapters/codex-adapter.mjs';
+import { createCodexAdapter, detectCodexBinary } from './adapters/codex-adapter.mjs';
 import { createDeepSeekAdapter } from './adapters/deepseek-adapter.mjs';
 import { createDemoAdapter, DEFAULT_DEMO_MEMBERS } from './adapters/demo-adapter.mjs';
 import { createFailoverAdapter } from './adapters/failover-adapter.mjs';
@@ -213,11 +213,13 @@ function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
 }
 
 function sendJson(res, statusCode, data) {
+  const payload = JSON.stringify(data ?? null);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
+    'Content-Length': Buffer.byteLength(payload),
     'Cache-Control': 'no-store',
   });
-  res.end(JSON.stringify(data));
+  res.end(payload);
 }
 
 const RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
@@ -527,27 +529,80 @@ export function createWarroomServer(options = {}) {
     createRosterService({
       filePath: options.rosterPath || path.join(dataDir, 'roster.json'),
     });
-  {
-    const legacyProfilesPath = options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json');
-    const legacyExists =
-      !Array.isArray(options.adapters) ||
-      fs.existsSync(legacyProfilesPath) ||
-      configCenter.loadCustomAgents().length > 0;
-    rosterService.migrateFromLegacyIfNeeded({
-      profiles: legacyExists ? configCenter.loadAgentProfiles() : null,
-      customAgents: configCenter.loadCustomAgents(),
-      secrets: configCenter.loadSecrets(),
-      runners: loadRunners(),
-      legacyExists,
-      selfPort: getSelfPort(),
-    });
-  }
-  const demoModeEnv = Boolean(options.demoMode || String(process.env.WARROOM_DEMO_MODE || '').trim() === '1');
   const isConfiguredApiKey = (val) => {
     if (typeof val !== 'string') return false;
     const trimmed = val.trim();
     if (!trimmed) return false;
     return !/^(YOUR_|PLACEHOLDER|DUMMY|REDACTED|EXAMPLE)/i.test(trimmed);
+  };
+  const isLocalLoopbackUrl = (rawUrl) => {
+    const s = String(rawUrl || '').trim();
+    if (!s) return false;
+    return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(s);
+  };
+  {
+    const legacyProfilesPath = options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json');
+    const legacyRunnersPath = options.runnersPath || path.join(dataDir, 'runners.json');
+    const legacySecrets = configCenter.loadSecrets() || {};
+    const legacyCustomAgents = configCenter.loadCustomAgents();
+    const hasLegacyConfiguredKey = [
+      legacySecrets.deepseekApiKey,
+      legacySecrets.openaiApiKey,
+      legacySecrets.geminiApiKey,
+      ...Object.values(legacySecrets.customAgentKeys || {}),
+    ].some(isConfiguredApiKey);
+    const legacyExists =
+      fs.existsSync(legacyProfilesPath) ||
+      fs.existsSync(legacyRunnersPath) ||
+      hasLegacyConfiguredKey ||
+      legacyCustomAgents.length > 0;
+    let legacyRunners = {};
+    if (legacyExists && fs.existsSync(legacyRunnersPath)) {
+      try {
+        legacyRunners = JSON.parse(fs.readFileSync(legacyRunnersPath, 'utf8')) || {};
+      } catch {
+        legacyRunners = {};
+      }
+    }
+    rosterService.migrateFromLegacyIfNeeded({
+      profiles: legacyExists ? configCenter.loadAgentProfiles() : null,
+      customAgents: legacyCustomAgents,
+      secrets: legacyExists ? legacySecrets : {},
+      runners: legacyRunners,
+      legacyExists,
+      selfPort: getSelfPort(),
+    });
+  }
+  const demoModeEnv = Boolean(options.demoMode || String(process.env.WARROOM_DEMO_MODE || '').trim() === '1');
+  const checkCodexAvailable = () => {
+    if (typeof options.isCodexAvailable === 'function') return Boolean(options.isCodexAvailable());
+    if (typeof options.isCodexAvailable === 'boolean') return options.isCodexAvailable;
+    try {
+      const bin = detectCodexBinary();
+      return Boolean(bin && path.isAbsolute(bin) && fs.existsSync(bin));
+    } catch {
+      return false;
+    }
+  };
+  const isPullSessionActive = (agentId) => {
+    const ad = registry.get(agentId);
+    if (!ad) return false;
+    if (ad.activeSessions instanceof Map && ad.activeSessions.size > 0) return true;
+    if (ad.isFailoverAdapter && ad.primary?.activeSessions instanceof Map && ad.primary.activeSessions.size > 0) {
+      return true;
+    }
+    return false;
+  };
+  const isOpenAiCompatMemberUsable = (memberLike, customCfg = null) => {
+    const isLocal = isLocalLoopbackUrl(memberLike?.baseUrl);
+    const requiresKey =
+      memberLike?.requireApiKey !== undefined
+        ? Boolean(memberLike.requireApiKey)
+        : customCfg?.requireApiKey !== undefined
+          ? Boolean(customCfg.requireApiKey)
+          : !isLocal;
+    if (!requiresKey) return true;
+    return isConfiguredApiKey(configCenter.getCustomAgentApiKey(memberLike?.id));
   };
   const getOnboardingStatus = () => {
     const curSecrets = configCenter.loadSecrets() || {};
@@ -563,10 +618,118 @@ export function createWarroomServer(options = {}) {
       ...customKeys,
     ].some(isConfiguredApiKey);
     const allMembers = rosterService.listMembers({ includeDisabled: true });
+    const enabledMembers = allMembers.filter((m) => m.enabled !== false);
+    const customAgentsById = new Map(
+      (configCenter.loadCustomAgents() || []).map((c) => [String(c?.id || '').trim().toLowerCase(), c])
+    );
     const hasRoster = allMembers.length > 0;
     const demoMode = Boolean(demoModeEnv || allMembers.some((m) => m.driver === 'demo'));
-    const needsSetup = Boolean(!hasAnyApiKey && !hasRoster && !demoMode);
-    return { needsSetup, hasSecretsFile, hasAnyApiKey, hasRoster, demoMode };
+    const codexAvailable = checkCodexAvailable();
+    const usableMemberIds = [];
+    const missingConfigMembers = [];
+
+    for (const member of enabledMembers) {
+      const driver = String(member.driver || '').trim().toLowerCase();
+      let usable = false;
+      let reason = '';
+      let hint = '';
+
+      if (driver === 'demo') {
+        usable = true;
+      } else if (driver === 'generic-cli') {
+        if (String(member.command || '').trim()) {
+          usable = true;
+        } else {
+          reason = 'missing_cli_command';
+          hint = '需要配置本地 CLI 命令';
+        }
+      } else if (driver === 'openai-compat') {
+        const customCfg = customAgentsById.get(String(member.id || '').trim().toLowerCase()) || null;
+        if (isOpenAiCompatMemberUsable(member, customCfg)) {
+          usable = true;
+        } else {
+          reason = 'missing_api_key';
+          hint = '需要配置专属 API Key';
+        }
+      } else if (driver === 'deepseek') {
+        if (isConfiguredApiKey(curSecrets.deepseekApiKey)) {
+          usable = true;
+        } else {
+          reason = 'missing_api_key';
+          hint = '需要配置 DeepSeek API Key';
+        }
+      } else if (driver === 'codex') {
+        if (codexAvailable) {
+          usable = true;
+        } else {
+          reason = 'missing_local_cli';
+          hint = '未检测到本地 Codex CLI 可执行文件';
+        }
+      } else if (driver === 'antigravity') {
+        if (isPullSessionActive(member.id)) {
+          usable = true;
+        } else {
+          reason = 'waiting_mcp_connection';
+          hint = '等待本机 Antigravity MCP 客户端接入';
+        }
+      } else if (driver === 'failover') {
+        const primary = String(member.failover?.primary || 'antigravity').trim().toLowerCase();
+        const fallbacks =
+          Array.isArray(member.failover?.fallbackOrder) && member.failover.fallbackOrder.length > 0
+            ? member.failover.fallbackOrder
+            : ['codex', 'deepseek', 'openai-compat'];
+        const chain = [primary, ...fallbacks.map((p) => String(p || '').trim().toLowerCase())];
+        usable = chain.some((prov) => {
+          if (prov === 'antigravity') return isPullSessionActive(member.id);
+          if (prov === 'codex') return codexAvailable;
+          if (prov === 'deepseek') return isConfiguredApiKey(curSecrets.deepseekApiKey);
+          if (prov === 'openai-compat') {
+            return Array.from(customAgentsById.values()).some(
+              (c) =>
+                c?.enabled !== false &&
+                (c?.type === 'openai-compat' || c?.driver === 'openai-compat') &&
+                isOpenAiCompatMemberUsable(c, c)
+            );
+          }
+          return false;
+        });
+        if (!usable) {
+          reason = 'no_available_backend';
+          hint = '主备驱动均未就绪（请接入 MCP、安装 Codex CLI 或配置 DeepSeek/OpenAI-Compat Key）';
+        }
+      }
+
+      if (usable) {
+        usableMemberIds.push(member.id);
+      } else if (reason) {
+        missingConfigMembers.push({
+          id: member.id,
+          displayName: member.displayName || member.id,
+          driver,
+          reason,
+          hint,
+        });
+      }
+    }
+
+    const hasUsableMember = usableMemberIds.length > 0;
+    const needsSetup = Boolean(!demoMode && !hasRoster && !hasAnyApiKey);
+    const configIssue = Boolean(
+      !needsSetup && !demoMode && hasRoster && (missingConfigMembers.length > 0 || enabledMembers.length === 0)
+    );
+    const statusMode = needsSetup ? 'needs_setup' : configIssue ? 'config_issue' : 'ready';
+    return {
+      needsSetup,
+      hasSecretsFile,
+      hasAnyApiKey,
+      hasRoster,
+      demoMode,
+      statusMode,
+      hasUsableMember,
+      usableMemberIds,
+      configIssue,
+      missingConfigMembers,
+    };
   };
   const getDynamicCallableIds = () =>
     Array.from(
@@ -986,6 +1149,7 @@ export function createWarroomServer(options = {}) {
         autoJoinAutonomous: member.autoJoinAutonomous !== false,
         autoReadInWorkMode: Boolean(member.autoReadInWorkMode),
         maxGrantLevel: member.maxGrantLevel || 'L1',
+        requireApiKey: member.requireApiKey,
         isCustom: true,
         selfPort,
         apiKeyResolver: () => configCenter.getCustomAgentApiKey(id),
