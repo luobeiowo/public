@@ -471,8 +471,19 @@ export function AuthCenterPanel({
                 <div className="flex items-center justify-between w-full">
                   <div className="flex items-center gap-2 min-w-0">
                     <span
+                      title={
+                        (item.availabilityStatus ?? (item.online ? 'online' : 'offline')) === 'online'
+                          ? '已验证在线'
+                          : item.availabilityStatus === 'unverified'
+                            ? item.statusHint || '已配置 · 待测活或调用验证'
+                            : item.statusHint || '离线 / 未就绪'
+                      }
                       className={`w-2.5 h-2.5 rounded-full shrink-0 ${
-                        item.online ? 'bg-emerald-500' : 'bg-stone-300'
+                        (item.availabilityStatus ?? (item.online ? 'online' : 'offline')) === 'online'
+                          ? 'bg-emerald-500'
+                          : item.availabilityStatus === 'unverified'
+                            ? 'bg-amber-400'
+                            : 'bg-stone-300'
                       }`}
                     />
                     {ag?.avatar_url && (

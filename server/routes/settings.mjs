@@ -161,6 +161,7 @@ export function createSettingsRoutes(ctx) {
     restartServer,
     exitOnShutdown,
     ensureDafeiyuAdapter,
+    onSettingsUpdated,
     close,
   } = ctx;
 
@@ -190,6 +191,9 @@ export function createSettingsRoutes(ctx) {
       }
       if (updated.secrets?.deepseekApiKey && typeof ensureDafeiyuAdapter === 'function') {
         ensureDafeiyuAdapter(updated.secrets);
+      }
+      if (typeof onSettingsUpdated === 'function') {
+        await onSettingsUpdated(updated);
       }
       if (updated.workspaceRoot && updated.workspaceRoot !== prevWorkspace) {
         if (typeof setWorkspaceRoot === 'function') {

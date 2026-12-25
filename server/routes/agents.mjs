@@ -14,6 +14,7 @@ export function createAgentsRoutes(ctx) {
     syncCustomAgentRuntime,
     syncRosterMemberRuntime,
     rosterService,
+    memberAvailability,
     broadcastState,
   } = ctx;
 
@@ -281,21 +282,24 @@ export function createAgentsRoutes(ctx) {
       return true;
     }
 
-    const testMatch = /^\/api\/agents\/custom\/([a-z][a-z0-9_-]{1,23})\/test$/i.exec(url.pathname);
-    if (testMatch && req.method === 'POST') {
+    const customTestMatch = /^\/api\/agents\/custom\/([a-z][a-z0-9_-]{1,23})\/test$/i.exec(url.pathname);
+    const rosterTestMatch = /^\/api\/roster\/([a-z][a-z0-9_-]{0,23})\/test$/i.exec(url.pathname);
+    const probeMatch = customTestMatch || rosterTestMatch;
+    if (probeMatch && req.method === 'POST') {
       const humanAuth = authenticateHumanControl(req, url);
       if (!humanAuth.ok) {
         sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
         return true;
       }
-      const id = testMatch[1].toLowerCase();
-      const adapter = registry.get(id);
+      const id = probeMatch[1].toLowerCase();
+      const adapter = orchestrator.getAdapter(id) || registry.get(id);
       if (!adapter) {
         sendJson(res, 404, { ok: false, errorCode: 'ADAPTER_NOT_ACTIVE', error: `成员 ${id} 当前未启用或未注册` });
         return true;
       }
       const started = Date.now();
       const health = await adapter.healthCheck();
+      memberAvailability?.recordHealthSnapshot?.(id, health);
       let liveProbe = null;
       const body = await readJsonBody(req);
       if (health.ok && body.liveProbe === true) {
@@ -314,12 +318,24 @@ export function createAgentsRoutes(ctx) {
           preview: resInvoke?.parsed?.publicMessage?.slice(0, 120) || null,
         };
       }
+      const ok = Boolean(health.ok && (liveProbe === null || liveProbe.ok));
+      const failCode = liveProbe && !liveProbe.ok ? liveProbe.errorCode : health?.errorCode;
+      const failErr = liveProbe && !liveProbe.ok ? liveProbe.error : health?.error;
+      memberAvailability?.recordVerification?.(id, {
+        ok,
+        reason: ok ? null : failCode || 'probe_failed',
+        error: ok ? null : failErr || '测活未通过',
+        source: 'test',
+      });
+      await orchestrator.refreshAdapterHealth();
+      broadcastState();
       sendJson(res, 200, {
-        ok: Boolean(health.ok && (liveProbe === null || liveProbe.ok)),
+        ok,
         agentId: id,
         latencyMs: Date.now() - started,
         health,
         ...(liveProbe ? { liveProbe } : {}),
+        availability: memberAvailability?.evaluate?.(id) || null,
       });
       return true;
     }

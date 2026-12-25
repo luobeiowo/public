@@ -1,76 +1,101 @@
-import { DEFAULT_DEMO_MEMBERS } from '../adapters/demo-adapter.mjs';
-
 export function createOnboardingRoutes(ctx) {
   const {
     sendJson,
-    readJsonBody,
     authenticateHumanControl,
-    rosterService,
-    syncRosterMemberRuntime,
+    enterDemoMode,
+    exitDemoMode,
     getOnboardingStatus,
     auditLogger,
     broadcastState,
-    port,
-    getPort,
   } = ctx;
 
   return async function handleOnboardingRoute(req, res, url) {
-    if (req.method !== 'POST' || url.pathname !== '/api/onboarding/demo') {
-      return false;
-    }
-
-    const humanAuth = authenticateHumanControl(req, url);
-    if (!humanAuth.ok) {
-      sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
-      return true;
-    }
-
-    const body = await readJsonBody(req);
-    const confirmOverwrite = body?.confirmOverwrite === true;
-    const existing = rosterService.listMembers({ includeDisabled: true });
-
-    if (existing.length > 0 && !confirmOverwrite) {
-      sendJson(res, 409, {
-        ok: false,
-        errorCode: 'ROSTER_NOT_EMPTY',
-        error: '当前团队名册已有成员，为避免误覆盖请先清空或显式确认后再启用离线 Demo 成员',
-        existingCount: existing.length,
-      });
-      return true;
-    }
-
-    const selfPort = typeof getPort === 'function' ? getPort() : port;
-    const members = [];
-    for (const tpl of DEFAULT_DEMO_MEMBERS) {
-      const saved = rosterService.saveMember(tpl, { createOnly: false, selfPort });
-      if (typeof syncRosterMemberRuntime === 'function') {
-        await syncRosterMemberRuntime(saved);
+    if (req.method === 'POST' && url.pathname === '/api/onboarding/demo') {
+      const humanAuth = authenticateHumanControl(req, url);
+      if (!humanAuth.ok) {
+        sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        return true;
       }
-      members.push(saved);
+
+      try {
+        const result = await enterDemoMode({ actorId: humanAuth.actorId || 'boss' });
+        auditLogger?.record({
+          eventType: 'onboarding_demo_enabled',
+          actorType: 'human',
+          actorId: humanAuth.actorId || 'boss',
+          action: 'enable_isolated_offline_demo',
+          outcome: 'ok',
+          details: {
+            memberIds: result.members.map((m) => m.id),
+            isolatedRuntimeView: true,
+          },
+        });
+        if (typeof broadcastState === 'function') {
+          broadcastState();
+        }
+        sendJson(res, 200, {
+          ok: true,
+          demoMode: true,
+          members: result.members,
+          onboarding: typeof getOnboardingStatus === 'function' ? getOnboardingStatus() : null,
+        });
+      } catch (err) {
+        auditLogger?.record({
+          eventType: 'onboarding_demo_enabled',
+          actorType: 'human',
+          actorId: humanAuth.actorId || 'boss',
+          action: 'enable_isolated_offline_demo',
+          outcome: 'failed_rolled_back',
+          details: { error: err?.message || String(err) },
+        });
+        if (typeof broadcastState === 'function') {
+          broadcastState();
+        }
+        sendJson(res, 500, {
+          ok: false,
+          errorCode: 'DEMO_MOUNT_FAILED',
+          error: `启用离线 Demo 失败（已自动回滚原有成员状态）：${err?.message || String(err)}`,
+        });
+      }
+      return true;
     }
 
-    auditLogger?.record({
-      eventType: 'onboarding_demo_enabled',
-      actorType: 'human',
-      actorId: humanAuth.actorId || 'boss',
-      action: 'enable_offline_demo',
-      outcome: 'ok',
-      details: {
-        memberIds: members.map((m) => m.id),
-        confirmOverwrite,
-      },
-    });
+    if (req.method === 'POST' && url.pathname === '/api/onboarding/demo/exit') {
+      const humanAuth = authenticateHumanControl(req, url);
+      if (!humanAuth.ok) {
+        sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        return true;
+      }
 
-    if (typeof broadcastState === 'function') {
-      broadcastState();
+      try {
+        const result = await exitDemoMode({ actorId: humanAuth.actorId || 'boss' });
+        auditLogger?.record({
+          eventType: 'onboarding_demo_exited',
+          actorType: 'human',
+          actorId: humanAuth.actorId || 'boss',
+          action: 'exit_isolated_offline_demo',
+          outcome: 'ok',
+          details: { restoredCount: result.restoredMemberIds?.length ?? 0 },
+        });
+        if (typeof broadcastState === 'function') {
+          broadcastState();
+        }
+        sendJson(res, 200, {
+          ok: true,
+          demoMode: false,
+          restoredMemberIds: result.restoredMemberIds || [],
+          onboarding: typeof getOnboardingStatus === 'function' ? getOnboardingStatus() : null,
+        });
+      } catch (err) {
+        sendJson(res, 500, {
+          ok: false,
+          errorCode: 'DEMO_EXIT_FAILED',
+          error: `退出离线 Demo 失败：${err?.message || String(err)}`,
+        });
+      }
+      return true;
     }
 
-    sendJson(res, 200, {
-      ok: true,
-      demoMode: true,
-      members,
-      onboarding: typeof getOnboardingStatus === 'function' ? getOnboardingStatus() : null,
-    });
-    return true;
+    return false;
   };
 }

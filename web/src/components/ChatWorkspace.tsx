@@ -163,27 +163,40 @@ export function ChatWorkspace({
   }, [])
 
   const agents = state?.agents
+  const agentDirectory = state?.agentDirectory
   const roster = state?.kernel?.adapterRoster
   const allMessages = state?.messages
   const uploads = state?.uploads
 
   const agentMap = useMemo(() => {
     const map: Record<string, RealAgent> = {}
+    for (const ag of agentDirectory ?? []) {
+      map[ag.id] = ag
+    }
     for (const ag of agents ?? []) {
       map[ag.id] = ag
     }
     return map
-  }, [agents])
+  }, [agentDirectory, agents])
 
   const roomProfiles = state?.settings?.roomProfiles
   const customAgentsList = state?.settings?.customAgents
 
-  const { sessions, filteredSessions } = useMemo(() => {
+  const { sessions, filteredSessions, onlineCount, unverifiedCount } = useMemo(() => {
     const rList = roster ?? []
-    const onlineCount = rList.filter((r) => r.online).length
+    const getStatus = (item?: (typeof rList)[number]) =>
+      item?.availabilityStatus ?? (item?.online ? 'online' : 'offline')
+    const curOnline = rList.filter((r) => getStatus(r) === 'online').length
+    const curUnverified = rList.filter((r) => getStatus(r) === 'unverified').length
     const customIdSet = new Set((customAgentsList ?? []).map((a) => a.id))
     const generalProfile = roomProfiles?.general
     const noteProfile = roomProfiles?.['note:self']
+    const generalSubtitle = !isLive
+      ? '连接已断开 · 状态待刷新'
+      : curUnverified > 0
+        ? `${curOnline} / ${rList.length} Agent 在线 · ${curUnverified} 待验证`
+        : `${curOnline} / ${rList.length} Agent 在线`
+
     const list: SessionItem[] = [
       {
         id: 'general',
@@ -193,12 +206,21 @@ export function ChatWorkspace({
         avatarText: generalProfile?.emoji || '群',
         avatarUrl: generalProfile?.avatarUrl || '',
         avatarClass: 'bg-indigo-100 text-indigo-700',
-        subtitle: isLive ? `${onlineCount} / ${rList.length} Agent 在线` : '连接已断开 · 状态待刷新',
+        subtitle: generalSubtitle,
       },
       ...(agents ?? [])
         .filter((ag) => ag.id !== 'boss')
         .map((ag) => {
           const r = rList.find((x) => x.agentId === ag.id)
+          const st = getStatus(r)
+          const stLabel =
+            st === 'online'
+              ? '在线'
+              : st === 'unverified'
+                ? '待验证'
+                : r?.configured === false
+                  ? '未就绪'
+                  : '离线'
           return {
             id: `dm:${ag.id}`,
             kind: (customIdSet.has(ag.id) ? 'custom-agent' : 'agent') as SessionItem['kind'],
@@ -208,7 +230,7 @@ export function ChatWorkspace({
             avatarUrl: ag.avatar_url || '',
             avatarClass: getAvatarColor(ag.id),
             subtitle: isLive
-              ? (r ? `${r.online ? '在线' : '离线'} · ${r.level} · ${r.modelId}` : ag.role)
+              ? (r ? `${stLabel} · ${r.level}${r.modelId ? ` · ${r.modelId}` : ''}` : ag.role)
               : '连接已断开 · 状态未知',
           }
         }),
@@ -225,10 +247,32 @@ export function ChatWorkspace({
     ]
     const kw = searchText.trim().toLowerCase()
     const filtered = kw ? list.filter((s) => s.name.toLowerCase().includes(kw)) : list
-    return { sessions: list, filteredSessions: filtered }
+    return { sessions: list, filteredSessions: filtered, onlineCount: curOnline, unverifiedCount: curUnverified }
   }, [agents, roster, searchText, roomProfiles, customAgentsList, isLive])
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0]
+  const activeAgentRoster = useMemo(() => {
+    if (!activeSession || activeSession.kind === 'room') return null
+    return (roster ?? []).find((r) => r.agentId === activeSession.targetId) ?? null
+  }, [activeSession, roster])
+
+  const headerPillClass = useMemo(() => {
+    if (!isLive && activeSession?.id !== 'note:self') {
+      return 'bg-stone-100 text-stone-500 border-stone-200/80'
+    }
+    if (activeSession?.id === 'note:self') {
+      return 'bg-amber-50 text-amber-700 border-amber-200/80'
+    }
+    if (activeSession?.id === 'general') {
+      if (onlineCount > 0) return 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
+      if (unverifiedCount > 0) return 'bg-amber-50 text-amber-700 border-amber-200/80'
+      return 'bg-stone-100 text-stone-600 border-stone-200/80'
+    }
+    const st = activeAgentRoster?.availabilityStatus ?? (activeAgentRoster?.online ? 'online' : 'offline')
+    if (st === 'online') return 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
+    if (st === 'unverified') return 'bg-amber-50 text-amber-700 border-amber-200/80'
+    return 'bg-stone-100 text-stone-600 border-stone-200/80'
+  }, [isLive, activeSession, onlineCount, unverifiedCount, activeAgentRoster])
 
   const { messagesByTopic, messageLookup } = useMemo(() => {
     const grouped: Record<string, RealMessage[]> = {}
@@ -892,11 +936,7 @@ export function ChatWorkspace({
             )}
             <h2 className="text-sm font-semibold text-stone-800 truncate">{activeSession?.name}</h2>
             <span
-              className={`hidden sm:inline text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
-                isLive || activeSession?.id === 'note:self'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
-                  : 'bg-stone-100 text-stone-500 border-stone-200/80'
-              }`}
+              className={`hidden sm:inline text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${headerPillClass}`}
             >
               {activeSession?.subtitle}
             </span>

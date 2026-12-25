@@ -62,11 +62,11 @@ function extractCookies(setCookieHeader) {
 }
 
 test('version sync script passes for current version and rejects mismatched release tag', () => {
-  const okRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.7' });
+  const okRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.8' });
   assert.equal(okRes.ok, true);
-  assert.equal(okRes.version, '0.1.7');
+  assert.equal(okRes.version, '0.1.8');
 
-  const badRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.5' });
+  const badRes = checkVersionSync({ rootDir: PROJECT_ROOT, tag: 'v0.1.7' });
   assert.equal(badRes.ok, false);
   assert.ok(badRes.errors.some((e) => e.includes('发布标签')));
 });
@@ -130,7 +130,7 @@ test('desktop mode enforces instance_token, single-use ticket, Origin/Host check
     assert.equal(hOk.headers['content-length'], String(Buffer.byteLength(hOk.text, 'utf8')));
     assert.equal(hOk.headers['transfer-encoding'], undefined);
     assert.equal(hOk.json?.service, SERVICE_NAME);
-    assert.equal(hOk.json?.version, '0.1.7');
+    assert.equal(hOk.json?.version, '0.1.8');
     assert.equal(hOk.json?.bootId, info.bootId);
     assert.equal(hOk.json?.pid, process.pid);
 

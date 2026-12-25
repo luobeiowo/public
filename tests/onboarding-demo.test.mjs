@@ -249,13 +249,24 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     assert.equal(enabled.json.onboarding.needsSetup, false);
     assert.equal(enabled.json.onboarding.demoMode, true);
 
-    // Re-calling on non-empty roster without confirmOverwrite -> 409 conflict
-    const conflict = await httpJson(`${emptyBase}/api/onboarding/demo`, {
+    // Re-calling on isolated Demo view is non-destructive and leaves disk roster.json empty
+    const reEnter = await httpJson(`${emptyBase}/api/onboarding/demo`, {
       method: 'POST',
       body: {},
     });
-    assert.equal(conflict.statusCode, 409);
-    assert.equal(conflict.json.errorCode, 'ROSTER_NOT_EMPTY');
+    assert.equal(reEnter.statusCode, 200);
+    assert.equal(reEnter.json.demoMode, true);
+    const diskRosterWhileDemo = JSON.parse(fs.readFileSync(path.join(emptyRoot, 'roster.json'), 'utf8'));
+    assert.deepEqual(diskRosterWhileDemo.members, []);
+
+    // Exiting Demo returns empty environment back to needsSetup: true
+    const exited = await httpJson(`${emptyBase}/api/onboarding/demo/exit`, {
+      method: 'POST',
+      body: {},
+    });
+    assert.equal(exited.statusCode, 200);
+    assert.equal(exited.json.demoMode, false);
+    assert.equal(exited.json.onboarding.needsSetup, true);
 
     // Configured environment with Codex CLI available -> ready
     await configuredSrv.start();

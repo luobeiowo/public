@@ -1,6 +1,6 @@
 [package]
 name = "human-ai-studio"
-version = "0.1.7"
+version = "0.1.8"
 description = "人机工作室（Human-AI Studio）Tauri 2 桌面客户端壳"
 edition = "2021"
 

@@ -1,4 +1,5 @@
 import { parseCommanderCommand } from './command-parser.mjs';
+import { createMemberAvailabilityEvaluator } from './member-availability.mjs';
 import { MAX_READ_CHARS } from './security/file-proxy.mjs';
 
 const PROMISE_READ_RE =
@@ -323,30 +324,43 @@ export function createRoomOrchestrator({
   fileProxy = null,
   getUserProfile = null,
   getMentionAliases = null,
+  memberAvailability = null,
   autonomousFaultCooldownMs = 30000,
 } = {}) {
   const adapterMap = new Map();
-  const adapterOnlineMap = new Map();
   const faultBackoffUntil = new Map();
   let nextSpeaker = null;
   for (const [id, adapter] of Object.entries(adapters || {})) {
     if (adapter) {
       const k = String(id).toLowerCase();
       adapterMap.set(k, adapter);
-      adapterOnlineMap.set(k, adapter.mode === 'push');
     }
   }
+
+  const availabilityEvaluator =
+    memberAvailability ||
+    createMemberAvailabilityEvaluator({
+      getAdapter: (id) => adapterMap.get(String(id || '').trim().toLowerCase()) || null,
+      isRegistered: (id) => adapterMap.has(String(id || '').trim().toLowerCase()),
+    });
+
+  const evalAdapterState = (agentId) => {
+    const k = String(agentId || '').trim().toLowerCase();
+    const ad = adapterMap.get(k) || null;
+    return availabilityEvaluator.evaluate(k, {
+      adapter: ad,
+      registered: adapterMap.has(k),
+    });
+  };
 
   const registerAdapter = (adapter) => {
     if (!adapter?.agentId) throw new Error('Adapter must expose agentId');
     const k = adapter.agentId.toLowerCase();
     adapterMap.set(k, adapter);
-    adapterOnlineMap.set(k, adapter.mode === 'push');
   };
 
   const unregisterAdapter = (agentId) => {
     const k = String(agentId || '').trim().toLowerCase();
-    adapterOnlineMap.delete(k);
     faultBackoffUntil.delete(k);
     return adapterMap.delete(k);
   };
@@ -379,9 +393,13 @@ export function createRoomOrchestrator({
     for (const [id, ad] of adapterMap.entries()) {
       try {
         const h = await ad.healthCheck();
-        adapterOnlineMap.set(id, Boolean(h?.ok));
-      } catch {
-        adapterOnlineMap.set(id, false);
+        availabilityEvaluator.recordHealthSnapshot(id, h || { ok: false });
+      } catch (err) {
+        availabilityEvaluator.recordHealthSnapshot(id, {
+          ok: false,
+          errorCode: 'HEALTH_CHECK_EXCEPTION',
+          error: err?.message || String(err),
+        });
       }
     }
   };
@@ -620,6 +638,12 @@ export function createRoomOrchestrator({
         if (res?.state === 'timed_out' || CHANNEL_FAULT_ERROR_CODES.has(faultCode)) {
           faultBackoffUntil.set(cleanAgent, Date.now() + autonomousFaultCooldownMs);
         }
+        availabilityEvaluator.recordVerification(cleanAgent, {
+          ok: false,
+          reason: faultCode,
+          error: faultMsg,
+          source: 'invoke',
+        });
         auditLogger?.record({
           eventType: 'agent_turn_channel_fault',
           actorType: 'agent',
@@ -643,6 +667,10 @@ export function createRoomOrchestrator({
 
       faultBackoffUntil.delete(cleanAgent);
       chatHistory?.clearAgentFaults?.(cleanAgent);
+      availabilityEvaluator.recordVerification(cleanAgent, {
+        ok: true,
+        source: 'invoke',
+      });
 
       if (parsed.decision === 'PASS') {
         break;
@@ -917,7 +945,10 @@ export function createRoomOrchestrator({
     for (const target of targets) {
       if (abortSignal?.aborted) break;
       const ad = adapterMap.get(target);
-      if (ad?.mode === 'pull' && !adapterOnlineMap.get(target)) {
+      const targetAvail = evalAdapterState(target);
+      const pullBlocked =
+        ad?.mode === 'pull' && (ad?.isFailoverAdapter ? !targetAvail.configured : !targetAvail.online);
+      if (pullBlocked) {
         const errMsg = `${ad.displayName || target} 当前未开启在线值守，请在 Antigravity 窗口说“开启值守”或“接单”`;
         const offlineRes = {
           ok: false,
@@ -1010,7 +1041,10 @@ export function createRoomOrchestrator({
         return { ok: false, verdict: 'adapter_missing', errorCode: 'ADAPTER_NOT_FOUND',
           error: `互审成员 ${id} 不可用`, roundsExecuted: 0, authorTurns, reviewTurns, conflicts };
       }
-      if (ad?.mode === 'pull' && !adapterOnlineMap.get(id)) {
+      const idAvail = evalAdapterState(id);
+      const pullBlocked =
+        ad?.mode === 'pull' && (ad?.isFailoverAdapter ? !idAvail.configured : !idAvail.online);
+      if (pullBlocked) {
         return {
           ok: false,
           verdict: 'adapter_offline',
@@ -1307,7 +1341,8 @@ export function createRoomOrchestrator({
         const pool = allIds.filter((id) => {
           const ad = adapterMap.get(id);
           if (ad?.autoJoinAutonomous === false && !explicitMentions.includes(id)) return false;
-          return adapterOnlineMap.get(id) && (faultBackoffUntil.get(id) || 0) <= now;
+          const avail = evalAdapterState(id);
+          return avail.schedulable && (faultBackoffUntil.get(id) || 0) <= now;
         });
         if (!pool.length) {
           convergenceReason = 'no_available_agents';
@@ -1555,27 +1590,35 @@ export function createRoomOrchestrator({
   };
 
   const getRoomSnapshot = (taskId = 'default') => {
-    const adapterRoster = Array.from(adapterMap.values()).map((a) => ({
-      agentId: a.agentId,
-      displayName: a.displayName,
-      mode: a.mode,
-      adapterType: a.adapterType || a.mode,
-      isCustom: Boolean(a.isCustom),
-      autoJoinAutonomous: a.autoJoinAutonomous !== false,
-      autoReadInWorkMode: Boolean(a.autoReadInWorkMode),
-      modelId: a.model || (a.mode === 'pull' ? 'antigravity-mcp' : ''),
-      online: adapterOnlineMap.get(a.agentId) ?? a.mode === 'push',
-      level: grantManager ? grantManager.getAgentEffectiveLevel(a.agentId) : 'L0',
-      locked: stateMachine ? stateMachine.isAgentPermissionLocked(a.agentId) : false,
-      osIsolationLocked: a.osIsolationVerified === false,
-      supportsFileProxy: true,
-      capabilities: a.capabilities || {
-        nativeExec: a.mode === 'pull',
-        fileProxy: true,
-        maxGrantLevel: a.mode === 'pull' ? 'L3' : 'L2',
-        defaultExecutionMode: a.osIsolationVerified === false || a.agentId === 'dafeiyu' || a.isCustom ? 'file_proxy' : 'native',
-      },
-    }));
+    const adapterRoster = Array.from(adapterMap.values()).map((a) => {
+      const avail = evalAdapterState(a.agentId);
+      return {
+        agentId: a.agentId,
+        displayName: a.displayName,
+        mode: a.mode,
+        adapterType: a.adapterType || a.mode,
+        isCustom: Boolean(a.isCustom),
+        autoJoinAutonomous: a.autoJoinAutonomous !== false,
+        autoReadInWorkMode: Boolean(a.autoReadInWorkMode),
+        modelId: a.model || (a.mode === 'pull' ? 'antigravity-mcp' : ''),
+        registered: avail.registered,
+        configured: avail.configured,
+        availabilityStatus: avail.availabilityStatus,
+        online: avail.online,
+        unavailableReason: avail.unavailableReason,
+        statusHint: avail.statusHint,
+        level: grantManager ? grantManager.getAgentEffectiveLevel(a.agentId) : 'L0',
+        locked: stateMachine ? stateMachine.isAgentPermissionLocked(a.agentId) : false,
+        osIsolationLocked: a.osIsolationVerified === false,
+        supportsFileProxy: true,
+        capabilities: a.capabilities || {
+          nativeExec: a.mode === 'pull',
+          fileProxy: true,
+          maxGrantLevel: a.mode === 'pull' ? 'L3' : 'L2',
+          defaultExecutionMode: a.osIsolationVerified === false || a.agentId === 'dafeiyu' || a.isCustom ? 'file_proxy' : 'native',
+        },
+      };
+    });
     return {
       blackboard: blackboard ? blackboard.getSnapshot() : null,
       chatHistory: chatHistory ? chatHistory.getRollingWindow({ limit: 40 }) : null,

@@ -12,10 +12,14 @@ import { createDemoAdapter, DEFAULT_DEMO_MEMBERS } from './adapters/demo-adapter
 import { createFailoverAdapter } from './adapters/failover-adapter.mjs';
 import { createOpenAiCompatPlugin } from './adapters/plugins/openai-compat.mjs';
 import { listTaskArtifacts } from './agent-tools.mjs';
-import { createConfigCenter } from './config/index.mjs';
+import { createConfigCenter, DEFAULT_AGENT_PROFILES } from './config/index.mjs';
 import { createAttachmentContextService } from './core/attachment-context.mjs';
 import { createAuditLogger } from './core/audit-log.mjs';
 import { createControlAuth } from './core/control-auth.mjs';
+import {
+  createMemberAvailabilityEvaluator,
+  isConfiguredApiKey,
+} from './core/member-availability.mjs';
 import { createBlackboardService } from './core/memory/blackboard.mjs';
 import { createChatHistoryService } from './core/memory/chat-history.mjs';
 import { createPrivateMemoryService } from './core/memory/private-memory.mjs';
@@ -36,6 +40,7 @@ import {
 import {
   CALLABLE_AGENT_IDS,
   DEFAULT_DB_PATH,
+  hasMeaningfulRunnersConfig,
   loadRunners,
   normalizeMessageRow,
   normalizeTaskRow,
@@ -490,6 +495,62 @@ export function createWarroomServer(options = {}) {
     return activeWorkspaceRoot;
   };
 
+  const legacyProfilesPath = options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json');
+  const legacyRunnersPath = options.runnersPath || path.join(dataDir, 'runners.json');
+  const rosterFilePath = options.rosterPath || path.join(dataDir, 'roster.json');
+
+  const readJsonFileSafe = (filePath) => {
+    try {
+      if (!filePath || !fs.existsSync(filePath)) return null;
+      return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    } catch {
+      return null;
+    }
+  };
+
+  const hasModifiedAgentProfiles = (rawProfiles) => {
+    if (!rawProfiles || typeof rawProfiles !== 'object' || Array.isArray(rawProfiles)) return false;
+    for (const [rawId, prof] of Object.entries(rawProfiles)) {
+      if (!prof || typeof prof !== 'object') continue;
+      const id = String(rawId || '').trim().toLowerCase();
+      const def = DEFAULT_AGENT_PROFILES[id];
+      if (!def) return true;
+      for (const field of ['displayName', 'emoji', 'role', 'persona', 'avatarUrl']) {
+        if (prof[field] !== undefined && String(prof[field] || '').trim() !== String(def[field] || '').trim()) {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Capture read-only legacy file snapshot BEFORE openWarroomDb(dbPath) touches the data directory
+  const preBootSnapshot = (() => {
+    const profilesExisted = fs.existsSync(legacyProfilesPath);
+    const rawRunners = readJsonFileSafe(legacyRunnersPath);
+    const hasMeaningfulRunners = hasMeaningfulRunnersConfig(rawRunners);
+    const secrets = configCenter.loadSecrets() || {};
+    const customAgents = configCenter.loadCustomAgents() || [];
+    const hasConfiguredKey = [
+      secrets.deepseekApiKey,
+      secrets.openaiApiKey,
+      secrets.geminiApiKey,
+      ...Object.values(secrets.customAgentKeys || {}),
+    ].some(isConfiguredApiKey);
+    const legacyExists = Boolean(
+      profilesExisted || hasMeaningfulRunners || hasConfiguredKey || customAgents.length > 0
+    );
+    return {
+      profilesExisted,
+      rawRunners: hasMeaningfulRunners ? rawRunners : {},
+      hasMeaningfulRunners,
+      secrets,
+      customAgents,
+      hasConfiguredKey,
+      legacyExists,
+    };
+  })();
+
   const db = openWarroomDb(dbPath);
   let remoteAuth = loadOrCreateRemoteAuth(remoteAuthPath);
   const remoteLoginFailures = new Map();
@@ -500,6 +561,12 @@ export function createWarroomServer(options = {}) {
   let lastEmergencyStop = null;
   let turnEpoch = 0;
   let activeTurnTaskId = 'default';
+
+  const demoSession = {
+    active: false,
+    members: [],
+    suspendedRegistryAdapters: null,
+  };
 
   const auditLogger =
     options.auditLogger ||
@@ -527,49 +594,15 @@ export function createWarroomServer(options = {}) {
   const rosterService =
     options.rosterService ||
     createRosterService({
-      filePath: options.rosterPath || path.join(dataDir, 'roster.json'),
+      filePath: rosterFilePath,
     });
-  const isConfiguredApiKey = (val) => {
-    if (typeof val !== 'string') return false;
-    const trimmed = val.trim();
-    if (!trimmed) return false;
-    return !/^(YOUR_|PLACEHOLDER|DUMMY|REDACTED|EXAMPLE)/i.test(trimmed);
-  };
-  const isLocalLoopbackUrl = (rawUrl) => {
-    const s = String(rawUrl || '').trim();
-    if (!s) return false;
-    return /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i.test(s);
-  };
   {
-    const legacyProfilesPath = options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json');
-    const legacyRunnersPath = options.runnersPath || path.join(dataDir, 'runners.json');
-    const legacySecrets = configCenter.loadSecrets() || {};
-    const legacyCustomAgents = configCenter.loadCustomAgents();
-    const hasLegacyConfiguredKey = [
-      legacySecrets.deepseekApiKey,
-      legacySecrets.openaiApiKey,
-      legacySecrets.geminiApiKey,
-      ...Object.values(legacySecrets.customAgentKeys || {}),
-    ].some(isConfiguredApiKey);
-    const legacyExists =
-      fs.existsSync(legacyProfilesPath) ||
-      fs.existsSync(legacyRunnersPath) ||
-      hasLegacyConfiguredKey ||
-      legacyCustomAgents.length > 0;
-    let legacyRunners = {};
-    if (legacyExists && fs.existsSync(legacyRunnersPath)) {
-      try {
-        legacyRunners = JSON.parse(fs.readFileSync(legacyRunnersPath, 'utf8')) || {};
-      } catch {
-        legacyRunners = {};
-      }
-    }
     rosterService.migrateFromLegacyIfNeeded({
-      profiles: legacyExists ? configCenter.loadAgentProfiles() : null,
-      customAgents: legacyCustomAgents,
-      secrets: legacyExists ? legacySecrets : {},
-      runners: legacyRunners,
-      legacyExists,
+      profiles: preBootSnapshot.legacyExists ? configCenter.loadAgentProfiles() : null,
+      customAgents: preBootSnapshot.customAgents,
+      secrets: preBootSnapshot.legacyExists ? preBootSnapshot.secrets : {},
+      runners: preBootSnapshot.rawRunners,
+      legacyExists: preBootSnapshot.legacyExists,
       selfPort: getSelfPort(),
     });
   }
@@ -593,17 +626,88 @@ export function createWarroomServer(options = {}) {
     }
     return false;
   };
-  const isOpenAiCompatMemberUsable = (memberLike, customCfg = null) => {
-    const isLocal = isLocalLoopbackUrl(memberLike?.baseUrl);
-    const requiresKey =
-      memberLike?.requireApiKey !== undefined
-        ? Boolean(memberLike.requireApiKey)
-        : customCfg?.requireApiKey !== undefined
-          ? Boolean(customCfg.requireApiKey)
-          : !isLocal;
-    if (!requiresKey) return true;
-    return isConfiguredApiKey(configCenter.getCustomAgentApiKey(memberLike?.id));
+
+  let orchestratorRef = null;
+  const memberAvailability = createMemberAvailabilityEvaluator({
+    getRosterMember: (id) => {
+      if (demoSession.active) {
+        return demoSession.members.find((m) => m.id === id) || null;
+      }
+      return rosterService.getMember(id);
+    },
+    getCustomAgent: (id) => {
+      if (demoSession.active) return null;
+      return (configCenter.loadCustomAgents() || []).find((c) => String(c?.id || '').toLowerCase() === id) || null;
+    },
+    getCustomAgents: () => (demoSession.active ? [] : configCenter.loadCustomAgents() || []),
+    getSecrets: () => configCenter.loadSecrets() || {},
+    getCustomAgentApiKey: (id) => configCenter.getCustomAgentApiKey(id),
+    isCodexAvailable: () => checkCodexAvailable(),
+    isPullSessionActive: (id) => isPullSessionActive(id),
+    getAdapter: (id) => orchestratorRef?.getAdapter?.(id) || registry.get(id) || null,
+    isRegistered: (id) => Boolean(orchestratorRef?.getAdapter?.(id)),
+  });
+
+  const isUntouched017AutoRosterState = (allMembers, hasAnyApiKey, customAgents) => {
+    if (Array.isArray(options.adapters) || demoModeEnv || demoSession.active) return false;
+    if (hasAnyApiKey || (Array.isArray(customAgents) && customAgents.length > 0)) return false;
+    if (!Array.isArray(allMembers) || allMembers.length !== 3) return false;
+
+    const byId = new Map(allMembers.map((m) => [m.id, m]));
+    const hakimi = byId.get('hakimi');
+    const codex = byId.get('codex');
+    const dafeiyu = byId.get('dafeiyu');
+    if (!hakimi || !codex || !dafeiyu) return false;
+
+    const matchesDefaultProfile = (m, defKey) => {
+      const def = DEFAULT_AGENT_PROFILES[defKey];
+      return (
+        m.displayName === def.displayName &&
+        m.emoji === def.emoji &&
+        m.role === def.role &&
+        !m.avatarUrl &&
+        (!m.persona || m.persona === def.persona)
+      );
+    };
+
+    if (
+      hakimi.driver !== 'failover' ||
+      hakimi.enabled === false ||
+      hakimi.maxGrantLevel !== 'L3' ||
+      !matchesDefaultProfile(hakimi, 'hakimi')
+    ) {
+      return false;
+    }
+    if (
+      codex.driver !== 'codex' ||
+      codex.enabled === false ||
+      codex.maxGrantLevel !== 'L2' ||
+      codex.model !== 'gpt-6-luna' ||
+      !matchesDefaultProfile(codex, 'codex')
+    ) {
+      return false;
+    }
+    if (
+      dafeiyu.driver !== 'deepseek' ||
+      dafeiyu.maxGrantLevel !== 'L2' ||
+      (dafeiyu.model && dafeiyu.model !== 'deepseek-chat') ||
+      !matchesDefaultProfile(dafeiyu, 'dafeiyu')
+    ) {
+      return false;
+    }
+
+    if (hasModifiedAgentProfiles(readJsonFileSafe(legacyProfilesPath))) return false;
+    if (hasMeaningfulRunnersConfig(readJsonFileSafe(legacyRunnersPath))) return false;
+    if (isPullSessionActive('hakimi')) return false;
+
+    try {
+      const row = db.prepare('SELECT COUNT(1) AS cnt FROM messages').get();
+      if (Number(row?.cnt || 0) > 0) return false;
+    } catch {}
+
+    return true;
   };
+
   const getOnboardingStatus = () => {
     const curSecrets = configCenter.loadSecrets() || {};
     const hasSecretsFile = Boolean(configCenter.secretsPath && fs.existsSync(configCenter.secretsPath));
@@ -617,103 +721,41 @@ export function createWarroomServer(options = {}) {
       curSecrets.geminiApiKey,
       ...customKeys,
     ].some(isConfiguredApiKey);
-    const allMembers = rosterService.listMembers({ includeDisabled: true });
+    const customAgents = configCenter.loadCustomAgents() || [];
+    const allMembers = demoSession.active
+      ? demoSession.members
+      : rosterService.listMembers({ includeDisabled: true });
     const enabledMembers = allMembers.filter((m) => m.enabled !== false);
-    const customAgentsById = new Map(
-      (configCenter.loadCustomAgents() || []).map((c) => [String(c?.id || '').trim().toLowerCase(), c])
-    );
-    const hasRoster = allMembers.length > 0;
-    const demoMode = Boolean(demoModeEnv || allMembers.some((m) => m.driver === 'demo'));
-    const codexAvailable = checkCodexAvailable();
+    const rawHasRoster = allMembers.length > 0;
+    const demoMode = Boolean(demoSession.active || demoModeEnv || allMembers.some((m) => m.driver === 'demo'));
+    const untouched017 = isUntouched017AutoRosterState(allMembers, hasAnyApiKey, customAgents);
+    const hasRoster = demoSession.active ? true : Boolean(rawHasRoster && !untouched017);
+
     const usableMemberIds = [];
     const missingConfigMembers = [];
 
-    for (const member of enabledMembers) {
-      const driver = String(member.driver || '').trim().toLowerCase();
-      let usable = false;
-      let reason = '';
-      let hint = '';
-
-      if (driver === 'demo') {
-        usable = true;
-      } else if (driver === 'generic-cli') {
-        if (String(member.command || '').trim()) {
-          usable = true;
-        } else {
-          reason = 'missing_cli_command';
-          hint = '需要配置本地 CLI 命令';
-        }
-      } else if (driver === 'openai-compat') {
-        const customCfg = customAgentsById.get(String(member.id || '').trim().toLowerCase()) || null;
-        if (isOpenAiCompatMemberUsable(member, customCfg)) {
-          usable = true;
-        } else {
-          reason = 'missing_api_key';
-          hint = '需要配置专属 API Key';
-        }
-      } else if (driver === 'deepseek') {
-        if (isConfiguredApiKey(curSecrets.deepseekApiKey)) {
-          usable = true;
-        } else {
-          reason = 'missing_api_key';
-          hint = '需要配置 DeepSeek API Key';
-        }
-      } else if (driver === 'codex') {
-        if (codexAvailable) {
-          usable = true;
-        } else {
-          reason = 'missing_local_cli';
-          hint = '未检测到本地 Codex CLI 可执行文件';
-        }
-      } else if (driver === 'antigravity') {
-        if (isPullSessionActive(member.id)) {
-          usable = true;
-        } else {
-          reason = 'waiting_mcp_connection';
-          hint = '等待本机 Antigravity MCP 客户端接入';
-        }
-      } else if (driver === 'failover') {
-        const primary = String(member.failover?.primary || 'antigravity').trim().toLowerCase();
-        const fallbacks =
-          Array.isArray(member.failover?.fallbackOrder) && member.failover.fallbackOrder.length > 0
-            ? member.failover.fallbackOrder
-            : ['codex', 'deepseek', 'openai-compat'];
-        const chain = [primary, ...fallbacks.map((p) => String(p || '').trim().toLowerCase())];
-        usable = chain.some((prov) => {
-          if (prov === 'antigravity') return isPullSessionActive(member.id);
-          if (prov === 'codex') return codexAvailable;
-          if (prov === 'deepseek') return isConfiguredApiKey(curSecrets.deepseekApiKey);
-          if (prov === 'openai-compat') {
-            return Array.from(customAgentsById.values()).some(
-              (c) =>
-                c?.enabled !== false &&
-                (c?.type === 'openai-compat' || c?.driver === 'openai-compat') &&
-                isOpenAiCompatMemberUsable(c, c)
-            );
-          }
-          return false;
+    if (!untouched017) {
+      for (const member of enabledMembers) {
+        const evalRes = memberAvailability.evaluate(member.id, {
+          member,
+          registered: true,
         });
-        if (!usable) {
-          reason = 'no_available_backend';
-          hint = '主备驱动均未就绪（请接入 MCP、安装 Codex CLI 或配置 DeepSeek/OpenAI-Compat Key）';
+        if (evalRes.configured) {
+          usableMemberIds.push(member.id);
+        } else if (evalRes.unavailableReason) {
+          missingConfigMembers.push({
+            id: member.id,
+            displayName: member.displayName || member.id,
+            driver: evalRes.driver,
+            reason: evalRes.unavailableReason,
+            hint: evalRes.statusHint,
+          });
         }
-      }
-
-      if (usable) {
-        usableMemberIds.push(member.id);
-      } else if (reason) {
-        missingConfigMembers.push({
-          id: member.id,
-          displayName: member.displayName || member.id,
-          driver,
-          reason,
-          hint,
-        });
       }
     }
 
     const hasUsableMember = usableMemberIds.length > 0;
-    const needsSetup = Boolean(!demoMode && !hasRoster && !hasAnyApiKey);
+    const needsSetup = Boolean(!demoMode && !hasRoster && !hasAnyApiKey && !isPullSessionActive('hakimi'));
     const configIssue = Boolean(
       !needsSetup && !demoMode && hasRoster && (missingConfigMembers.length > 0 || enabledMembers.length === 0)
     );
@@ -731,13 +773,19 @@ export function createWarroomServer(options = {}) {
       missingConfigMembers,
     };
   };
-  const getDynamicCallableIds = () =>
-    Array.from(
+  const getDynamicCallableIds = () => {
+    if (demoSession.active) {
+      return demoSession.members.map((m) => m.id);
+    }
+    return Array.from(
       new Set([
         ...rosterService.getCallableIds(),
-        ...registry.list().map((a) => String(a.agentId || '').toLowerCase()).filter(Boolean),
+        ...(orchestratorRef ? orchestratorRef.listAdapters() : registry.list())
+          .map((a) => String(a.agentId || '').toLowerCase())
+          .filter(Boolean),
       ])
     );
+  };
   let escapeHatchAdapter = null;
   const getEscapeHatchAdapter = () =>
     escapeHatchAdapter || registry.list().find((a) => a?.isFailoverAdapter === true) || null;
@@ -967,11 +1015,22 @@ export function createWarroomServer(options = {}) {
     getActiveTasks,
     attachmentResolver,
     fileProxy,
+    memberAvailability,
     getUserProfile: () => configCenter.loadAgentProfiles().boss,
-    getMentionAliases: () => rosterService.getMentionAliases(),
+    getMentionAliases: () =>
+      demoSession.active
+        ? Object.fromEntries(
+            demoSession.members.flatMap((m) => [
+              [m.id, m.id],
+              [m.displayName.toLowerCase(), m.id],
+              ...(m.aliases || []).map((al) => [String(al).toLowerCase(), m.id]),
+            ])
+          )
+        : rosterService.getMentionAliases(),
   });
+  orchestratorRef = orchestrator;
 
-  const syncCustomAgentRuntime = async (agentCfg) => {
+  const syncCustomAgentRuntime = async (agentCfg, { skipHealthRefresh = false } = {}) => {
     if (!agentCfg?.id) return null;
     const id = String(agentCfg.id).trim().toLowerCase();
     try {
@@ -988,8 +1047,14 @@ export function createWarroomServer(options = {}) {
     } catch {}
 
     if (agentCfg.enabled === false) {
-      registry.unregister(id);
-      orchestrator.unregisterAdapter(id);
+      if (!demoSession.active) {
+        registry.unregister(id);
+        orchestrator.unregisterAdapter(id);
+      }
+      return null;
+    }
+
+    if (demoSession.active) {
       return null;
     }
 
@@ -1016,12 +1081,14 @@ export function createWarroomServer(options = {}) {
     if (adapter) {
       registry.register(adapter);
       orchestrator.registerAdapter(adapter);
-      await orchestrator.refreshAdapterHealth();
+      if (!skipHealthRefresh) {
+        await orchestrator.refreshAdapterHealth();
+      }
     }
     return adapter;
   };
 
-  const syncRosterMemberRuntime = async (member) => {
+  const syncRosterMemberRuntime = async (member, { skipHealthRefresh = false } = {}) => {
     if (!member?.id) return null;
     const id = String(member.id).trim().toLowerCase();
     const displayFull = `${member.emoji || ''} ${member.displayName || id}`.trim();
@@ -1039,8 +1106,14 @@ export function createWarroomServer(options = {}) {
     } catch {}
 
     if (member.enabled === false) {
-      registry.unregister(id);
-      orchestrator.unregisterAdapter(id);
+      if (!demoSession.active) {
+        registry.unregister(id);
+        orchestrator.unregisterAdapter(id);
+      }
+      return null;
+    }
+
+    if (demoSession.active) {
       return null;
     }
 
@@ -1060,7 +1133,9 @@ export function createWarroomServer(options = {}) {
         ...(existing.capabilities || {}),
         maxGrantLevel: member.maxGrantLevel || 'L3',
       });
-      await orchestrator.refreshAdapterHealth();
+      if (!skipHealthRefresh) {
+        await orchestrator.refreshAdapterHealth();
+      }
       return existing;
     }
 
@@ -1127,17 +1202,15 @@ export function createWarroomServer(options = {}) {
         proxyConfig: curProxy,
       });
     } else if (member.driver === 'deepseek') {
-      if (curSecrets.deepseekApiKey || options.enableDeepSeekStubs) {
-        adapter = createDeepSeekAdapter({
-          agentId: id,
-          displayName: displayFull,
-          model: member.model || curSecrets.deepseekModel || 'deepseek-chat',
-          persona: member.persona || '',
-          apiKey: curSecrets.deepseekApiKey || '',
-          secretsPath: configCenter.secretsPath,
-          proxyConfig: curProxy,
-        });
-      }
+      adapter = createDeepSeekAdapter({
+        agentId: id,
+        displayName: displayFull,
+        model: member.model || curSecrets.deepseekModel || 'deepseek-chat',
+        persona: member.persona || '',
+        apiKey: curSecrets.deepseekApiKey || '',
+        secretsPath: configCenter.secretsPath,
+        proxyConfig: curProxy,
+      });
     } else if (member.driver === 'openai-compat') {
       adapter = createOpenAiCompatPlugin({
         agentId: id,
@@ -1191,27 +1264,293 @@ export function createWarroomServer(options = {}) {
       });
       registry.register(adapter);
       orchestrator.registerAdapter(adapter);
-      await orchestrator.refreshAdapterHealth();
+      if (!skipHealthRefresh) {
+        await orchestrator.refreshAdapterHealth();
+      }
     }
     return adapter;
   };
 
-  for (const customCfg of configCenter.loadCustomAgents()) {
-    void syncCustomAgentRuntime(customCfg);
-  }
-  if (!Array.isArray(options.adapters)) {
-    for (const m of rosterService.listMembers({ includeDisabled: false })) {
-      if (!registry.get(m.id)) {
-        void syncRosterMemberRuntime(m);
+  const materializeLegacyMembersIfEmpty = (profilesOverride = null, secretsOverride = null) => {
+    if (Array.isArray(options.adapters) || demoSession.active) return false;
+    if (rosterService.listMembers({ includeDisabled: true }).length > 0) return false;
+    const profs = profilesOverride || configCenter.loadAgentProfiles();
+    const secs = secretsOverride || configCenter.loadSecrets() || {};
+    const hasCustomProf = hasModifiedAgentProfiles(profs);
+    const hasDeepSeek = isConfiguredApiKey(secs.deepseekApiKey);
+    if (!hasCustomProf && !hasDeepSeek) return false;
+
+    const selfPort = getSelfPort();
+    const defaults = [
+      {
+        id: 'hakimi',
+        displayName: profs?.hakimi?.displayName || '哈基米 (Antigravity)',
+        emoji: profs?.hakimi?.emoji || '🐱',
+        role: profs?.hakimi?.role || '全栈主控 / 架构与实现',
+        persona: profs?.hakimi?.persona || '',
+        aliases: ['哈基米', '猫猫', 'antigravity'],
+        driver: 'failover',
+        model: 'antigravity-mcp',
+        maxGrantLevel: 'L3',
+        enabled: true,
+        autoJoinAutonomous: true,
+        avatarUrl: profs?.hakimi?.avatarUrl || '',
+        failover: { primary: 'antigravity', fallbackOrder: ['codex', 'deepseek', 'openai-compat'] },
+      },
+      {
+        id: 'codex',
+        displayName: profs?.codex?.displayName || 'Codex++',
+        emoji: profs?.codex?.emoji || '🤖',
+        role: profs?.codex?.role || '硬核编码 / 补丁重构与单测',
+        persona: profs?.codex?.persona || '',
+        aliases: [],
+        driver: 'codex',
+        model: 'gpt-6-luna',
+        maxGrantLevel: 'L2',
+        enabled: true,
+        autoJoinAutonomous: true,
+        avatarUrl: profs?.codex?.avatarUrl || '',
+      },
+      {
+        id: 'dafeiyu',
+        displayName: profs?.dafeiyu?.displayName || '大肥鱼 (DSH)',
+        emoji: profs?.dafeiyu?.emoji || '🐟',
+        role: profs?.dafeiyu?.role || '深度推理 / 摸底审查与锐评',
+        persona: profs?.dafeiyu?.persona || '',
+        aliases: ['大肥鱼'],
+        driver: 'deepseek',
+        model: secs?.deepseekModel || 'deepseek-chat',
+        maxGrantLevel: 'L2',
+        enabled: Boolean(hasDeepSeek || hasCustomProf),
+        autoJoinAutonomous: true,
+        avatarUrl: profs?.dafeiyu?.avatarUrl || '',
+      },
+    ];
+    for (const item of defaults) {
+      rosterService.saveMember(item, { createOnly: false, selfPort });
+    }
+    return true;
+  };
+
+  const syncActiveRuntimeAdapters = async () => {
+    if (demoSession.active) {
+      await orchestrator.refreshAdapterHealth();
+      return;
+    }
+
+    if (Array.isArray(options.adapters)) {
+      for (const customCfg of configCenter.loadCustomAgents()) {
+        if (customCfg?.enabled !== false) {
+          await syncCustomAgentRuntime(customCfg, { skipHealthRefresh: true });
+        }
+      }
+      for (const m of rosterService.listMembers({ includeDisabled: false })) {
+        if (!orchestrator.getAdapter(m.id)) {
+          await syncRosterMemberRuntime(m, { skipHealthRefresh: true });
+        }
+      }
+      await orchestrator.refreshAdapterHealth();
+      return;
+    }
+
+    const onboarding = getOnboardingStatus();
+    if (onboarding.needsSetup) {
+      for (const ad of [...orchestrator.listAdapters()]) {
+        orchestrator.unregisterAdapter(ad.agentId);
+      }
+      for (const ad of [...registry.list()]) {
+        if (escapeHatchAdapter && ad.agentId === escapeHatchAdapter.agentId) continue;
+        registry.unregister(ad.agentId);
+      }
+      if (escapeHatchAdapter && !registry.get(escapeHatchAdapter.agentId)) {
+        registry.register(escapeHatchAdapter);
+      }
+      return;
+    }
+
+    const enabledRoster = rosterService.listMembers({ includeDisabled: false });
+    const enabledCustom = (configCenter.loadCustomAgents() || []).filter((c) => c?.enabled !== false);
+    const activeIds = new Set();
+
+    for (const m of enabledRoster) {
+      activeIds.add(m.id);
+      await syncRosterMemberRuntime(m, { skipHealthRefresh: true });
+    }
+    for (const c of enabledCustom) {
+      const cid = String(c.id || '').trim().toLowerCase();
+      if (!activeIds.has(cid)) {
+        activeIds.add(cid);
+        await syncCustomAgentRuntime(c, { skipHealthRefresh: true });
       }
     }
-  }
-  if (demoModeEnv && rosterService.listMembers({ includeDisabled: true }).length === 0) {
-    for (const tpl of DEFAULT_DEMO_MEMBERS) {
-      const saved = rosterService.saveMember(tpl, { createOnly: false, selfPort: getSelfPort() });
-      void syncRosterMemberRuntime(saved);
+    if (activeIds.size === 0 && isPullSessionActive('hakimi') && escapeHatchAdapter) {
+      activeIds.add('hakimi');
+      if (!registry.get('hakimi')) registry.register(escapeHatchAdapter);
+      if (!orchestrator.getAdapter('hakimi')) orchestrator.registerAdapter(escapeHatchAdapter);
     }
-  }
+
+    for (const ad of [...orchestrator.listAdapters()]) {
+      if (!activeIds.has(ad.agentId)) {
+        orchestrator.unregisterAdapter(ad.agentId);
+      }
+    }
+    for (const ad of [...registry.list()]) {
+      if (!activeIds.has(ad.agentId) && !(escapeHatchAdapter && ad.agentId === escapeHatchAdapter.agentId)) {
+        registry.unregister(ad.agentId);
+      }
+    }
+    await orchestrator.refreshAdapterHealth();
+  };
+
+  const enterDemoMode = async ({ actorId = 'boss' } = {}) => {
+    const prevOrchAdapters = [...orchestrator.listAdapters()];
+    const prevRegAdapters = [...registry.list()];
+    const prevDemoActive = demoSession.active;
+    const prevDemoMembers = [...demoSession.members];
+    const prevSuspended = demoSession.suspendedRegistryAdapters;
+
+    const builtEntries = [];
+    const mountedDemoIds = [];
+
+    try {
+      for (let index = 0; index < DEFAULT_DEMO_MEMBERS.length; index++) {
+        const tpl = DEFAULT_DEMO_MEMBERS[index];
+        const member = {
+          id: String(tpl.id).trim().toLowerCase(),
+          displayName: tpl.displayName || tpl.id,
+          emoji: tpl.emoji || '🤖',
+          role: tpl.role || '离线演示成员',
+          persona: tpl.persona || '',
+          aliases: Array.isArray(tpl.aliases) ? [...tpl.aliases] : [],
+          driver: 'demo',
+          model: tpl.model || 'demo-offline-v1',
+          maxGrantLevel: 'L0',
+          enabled: true,
+          autoJoinAutonomous: tpl.autoJoinAutonomous !== false,
+          autoReadInWorkMode: false,
+          avatarUrl: '',
+        };
+        const adapter = createDemoAdapter({
+          agentId: member.id,
+          displayName: `${member.emoji} ${member.displayName}`.trim(),
+          role: member.role,
+          persona: member.persona,
+          model: member.model,
+          aliases: member.aliases,
+          autoJoinAutonomous: member.autoJoinAutonomous,
+          delayMs: options.demoDelayMs ?? 180,
+        });
+        adapter.capabilities = Object.freeze({
+          ...(adapter.capabilities || {}),
+          maxGrantLevel: 'L0',
+        });
+        builtEntries.push({ index, member, adapter });
+      }
+
+      activeTurnController?.abort();
+
+      for (const ad of prevOrchAdapters) {
+        orchestrator.unregisterAdapter(ad.agentId);
+      }
+      for (const ad of prevRegAdapters) {
+        registry.unregister(ad.agentId);
+      }
+
+      for (const entry of builtEntries) {
+        if (typeof options.onBeforeMountDemoMember === 'function') {
+          await options.onBeforeMountDemoMember({
+            index: entry.index,
+            member: entry.member,
+            adapter: entry.adapter,
+          });
+        }
+        registry.register(entry.adapter);
+        orchestrator.registerAdapter(entry.adapter);
+        mountedDemoIds.push(entry.member.id);
+      }
+
+      await grantManager.revokeAll({
+        reason: 'enter_demo_mode',
+        actorType: 'human',
+        actorId,
+      });
+
+      demoSession.active = true;
+      demoSession.members = builtEntries.map((e) => e.member);
+      demoSession.suspendedRegistryAdapters = prevDemoActive
+        ? prevSuspended
+        : prevRegAdapters.filter((a) => a?.adapterType !== 'demo');
+
+      await orchestrator.refreshAdapterHealth();
+      return { ok: true, members: demoSession.members };
+    } catch (err) {
+      for (const id of mountedDemoIds) {
+        orchestrator.unregisterAdapter(id);
+        registry.unregister(id);
+      }
+      for (const ad of [...orchestrator.listAdapters()]) {
+        orchestrator.unregisterAdapter(ad.agentId);
+      }
+      for (const ad of [...registry.list()]) {
+        registry.unregister(ad.agentId);
+      }
+      for (const ad of prevRegAdapters) {
+        registry.register(ad);
+      }
+      for (const ad of prevOrchAdapters) {
+        orchestrator.registerAdapter(ad);
+      }
+      demoSession.active = prevDemoActive;
+      demoSession.members = prevDemoMembers;
+      demoSession.suspendedRegistryAdapters = prevSuspended;
+      await orchestrator.refreshAdapterHealth();
+      throw err;
+    }
+  };
+
+  const exitDemoMode = async () => {
+    activeTurnController?.abort();
+    for (const m of demoSession.members) {
+      orchestrator.unregisterAdapter(m.id);
+      registry.unregister(m.id);
+    }
+    for (const ad of [...orchestrator.listAdapters()]) {
+      if (ad?.adapterType === 'demo') {
+        orchestrator.unregisterAdapter(ad.agentId);
+        registry.unregister(ad.agentId);
+      }
+    }
+    const suspended = Array.isArray(demoSession.suspendedRegistryAdapters)
+      ? demoSession.suspendedRegistryAdapters
+      : [];
+    demoSession.active = false;
+    demoSession.members = [];
+    demoSession.suspendedRegistryAdapters = null;
+
+    for (const ad of suspended) {
+      if (ad && !registry.get(ad.agentId)) {
+        registry.register(ad);
+      }
+    }
+    if (Array.isArray(options.adapters)) {
+      for (const ad of suspended) {
+        if (ad && !orchestrator.getAdapter(ad.agentId)) {
+          orchestrator.registerAdapter(ad);
+        }
+      }
+    }
+    await syncActiveRuntimeAdapters();
+    const restoredMemberIds = orchestrator.listAdapters().map((a) => a.agentId);
+    return { ok: true, restoredMemberIds };
+  };
+
+  const bootSyncPromise = (async () => {
+    if (demoModeEnv) {
+      await enterDemoMode({ actorId: 'system' });
+    } else {
+      await syncActiveRuntimeAdapters();
+    }
+  })();
 
   function tokenMatches(candidate) {
     if (typeof candidate !== 'string' || !/^[a-f0-9]{32}$/i.test(candidate)) return false;
@@ -1409,7 +1748,64 @@ export function createWarroomServer(options = {}) {
   }
 
   function getFullState() {
-    const agents = db.prepare('SELECT * FROM agents ORDER BY id ASC').all().filter((a) => a.id !== 'gemini');
+    const allDbAgents = db.prepare('SELECT * FROM agents ORDER BY id ASC').all().filter((a) => a.id !== 'gemini');
+    const dbAgentById = new Map(allDbAgents.map((a) => [a.id, a]));
+    const bossRow = dbAgentById.get('boss') || {
+      id: 'boss',
+      display_name: '老大',
+      emoji: '👑',
+      role: '最高指挥官',
+      avatar_url: null,
+      last_seen_at: null,
+    };
+    const onboarding = getOnboardingStatus();
+
+    let agents;
+    if (demoSession.active) {
+      agents = [
+        bossRow,
+        ...demoSession.members.map((m) => ({
+          id: m.id,
+          display_name: m.displayName || m.id,
+          emoji: m.emoji || '🤖',
+          role: m.role || '离线演示成员',
+          avatar_url: null,
+          last_seen_at: null,
+        })),
+      ];
+    } else if (onboarding.needsSetup && !Array.isArray(options.adapters)) {
+      agents = [bossRow];
+    } else if (onboarding.needsSetup && Array.isArray(options.adapters) && orchestrator.listAdapters().length === 0) {
+      agents = [bossRow];
+    } else {
+      const activeIds = new Set(['boss']);
+      for (const ad of orchestrator.listAdapters()) {
+        if (ad?.agentId) activeIds.add(String(ad.agentId).toLowerCase());
+      }
+      if (!Array.isArray(options.adapters) || rosterService.listMembers({ includeDisabled: false }).length > 0) {
+        for (const m of rosterService.listMembers({ includeDisabled: false })) {
+          activeIds.add(m.id);
+        }
+      }
+      agents = Array.from(activeIds)
+        .sort()
+        .map((id) => {
+          if (id === 'boss') return bossRow;
+          const fromDb = dbAgentById.get(id);
+          if (fromDb) return fromDb;
+          const member = rosterService.getMember(id);
+          const ad = orchestrator.getAdapter(id);
+          return {
+            id,
+            display_name: member?.displayName || ad?.displayName || id,
+            emoji: member?.emoji || '🤖',
+            role: member?.role || '协作顾问',
+            avatar_url: member?.avatarUrl || null,
+            last_seen_at: null,
+          };
+        });
+    }
+
     const messages = db
       .prepare('SELECT * FROM messages ORDER BY COALESCE(seq_id, id) DESC, id DESC LIMIT 200')
       .all()
@@ -1448,6 +1844,7 @@ export function createWarroomServer(options = {}) {
         bootId,
       },
       agents,
+      agentDirectory: allDbAgents,
       messages,
       tasks,
       uploads,
@@ -1457,7 +1854,7 @@ export function createWarroomServer(options = {}) {
       roster,
       settings: configCenter.getPublicSettings(),
       escapeHatch: escapeHatchService.getSummary(getEscapeHatchAdapter()),
-      onboarding: getOnboardingStatus(),
+      onboarding,
       kernel: {
         ...orchestrator.getRoomSnapshot(activeTurnTaskId),
         workspaceRoot: getWorkspaceRoot(),
@@ -1990,7 +2387,21 @@ export function createWarroomServer(options = {}) {
     syncCustomAgentRuntime,
     syncRosterMemberRuntime,
     rosterService,
+    memberAvailability,
+    enterDemoMode,
+    exitDemoMode,
     getOnboardingStatus,
+    onPullSessionChanged: async () => {
+      if (!demoSession.active) {
+        await syncActiveRuntimeAdapters();
+      }
+    },
+    onSettingsUpdated: async (updated) => {
+      materializeLegacyMembersIfEmpty(updated?.agentProfiles, updated?.secrets);
+      if (!demoSession.active) {
+        await syncActiveRuntimeAdapters();
+      }
+    },
     getRemoteAuth: () => remoteAuth,
     setRemoteAuth: (nextAuth) => {
       remoteAuth = saveRemoteAuth(remoteAuthPath, nextAuth);
@@ -2003,7 +2414,8 @@ export function createWarroomServer(options = {}) {
     restartServer,
     exitOnShutdown: Boolean(options.exitOnShutdown),
     ensureDafeiyuAdapter: (secrets) => {
-      if (!secrets?.deepseekApiKey || registry.get('dafeiyu')) return false;
+      if (demoSession.active) return false;
+      if (!isConfiguredApiKey(secrets?.deepseekApiKey) || registry.get('dafeiyu')) return false;
       const profs = configCenter.loadAgentProfiles();
       const adapter = createDeepSeekAdapter({
         agentId: 'dafeiyu',
@@ -2336,8 +2748,9 @@ export function createWarroomServer(options = {}) {
   server.requestTimeout = 120000;
   server.headersTimeout = 30000;
 
-  const start = () =>
-    new Promise((resolve, reject) => {
+  const start = async () => {
+    await bootSyncPromise;
+    return new Promise((resolve, reject) => {
       const onListenError = (err) => {
         try {
           dataDirLock?.release();
@@ -2383,6 +2796,7 @@ export function createWarroomServer(options = {}) {
         });
       });
     });
+  };
 
   return {
     server,

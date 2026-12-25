@@ -59,6 +59,7 @@ function reconcileWarroomState(prev: WarroomState | null, next: WarroomState): W
   if (
     !messagesChanged &&
     !agentsChanged &&
+    JSON.stringify(prev.agentDirectory) === JSON.stringify(next.agentDirectory) &&
     JSON.stringify(prev.inflight) === JSON.stringify(next.inflight) &&
     JSON.stringify(prev.tasks) === JSON.stringify(next.tasks) &&
     JSON.stringify(prev.uploads) === JSON.stringify(next.uploads) &&

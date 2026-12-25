@@ -7,6 +7,8 @@ export interface RealAgent {
   last_seen_at: string
 }
 
+export type MemberAvailabilityStatus = 'online' | 'unverified' | 'offline'
+
 export interface AdapterRosterItem {
   agentId: string
   displayName: string
@@ -16,7 +18,12 @@ export interface AdapterRosterItem {
   autoJoinAutonomous?: boolean
   autoReadInWorkMode?: boolean
   modelId: string
+  registered?: boolean
+  configured?: boolean
+  availabilityStatus?: MemberAvailabilityStatus
   online: boolean
+  unavailableReason?: string | null
+  statusHint?: string | null
   level: string
   locked?: boolean
   osIsolationLocked?: boolean
@@ -138,6 +145,7 @@ export interface BlackboardSnapshot {
 export interface WarroomState {
   ok: boolean
   agents: RealAgent[]
+  agentDirectory?: RealAgent[]
   messages: RealMessage[]
   tasks: TaskItem[]
   uploads?: UploadItem[]

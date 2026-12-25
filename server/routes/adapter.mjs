@@ -24,6 +24,7 @@ export function createAdapterRoutes(ctx) {
     reportOrchestrationFailure,
     getTurnEpoch,
     triggerTaskStageHandoff,
+    onPullSessionChanged,
   } = ctx;
 
   return async function handleAdapterRoute(req, res, url) {
@@ -53,6 +54,9 @@ export function createAdapterRoutes(ctx) {
         return true;
       }
       pullAdapter.registerSession(opened);
+      if (typeof onPullSessionChanged === 'function') {
+        await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: true });
+      }
       await orchestrator.refreshAdapterHealth();
       broadcastState();
       sendJson(res, 200, opened);
@@ -74,6 +78,9 @@ export function createAdapterRoutes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/adapter/session/close') {
       const closed = await pullAdapter.handleSessionDisconnect(auth.session.sessionId, 'client_closed');
+      if (typeof onPullSessionChanged === 'function') {
+        await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: false });
+      }
       await orchestrator.refreshAdapterHealth();
       broadcastState();
       sendJson(res, 200, closed);
@@ -82,6 +89,9 @@ export function createAdapterRoutes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/adapter/session/handoff') {
       const closed = await pullAdapter.handleSessionDisconnect(auth.session.sessionId, 'watcher_handoff');
+      if (typeof onPullSessionChanged === 'function') {
+        await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: false });
+      }
       await orchestrator.refreshAdapterHealth();
       broadcastState();
       sendJson(res, 200, closed);
