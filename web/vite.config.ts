@@ -2,13 +2,14 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
-const BACKEND_URL = 'http://127.0.0.1:18960'
+const BACKEND_PORT = process.env.WARROOM_PORT || '18960'
+const BACKEND_URL = `http://127.0.0.1:${BACKEND_PORT}`
 
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     proxy: {
-      // ⭐ 只要请求路径以 /api 开头，全部自动转发给本机 18960 后端
+      // 只要请求路径以 /api 开头，全部自动转发给本机后端（默认 18960，可通过 WARROOM_PORT 覆盖）
       '/api': {
         target: BACKEND_URL,
         changeOrigin: true,

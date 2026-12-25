@@ -21,12 +21,15 @@ import { EditProfileModal } from './components/EditProfileModal'
 import { OnboardingBanner } from './components/OnboardingBanner'
 
 export default function App() {
-  const { state, connected, errorMsg, setErrorMsg, refreshState } = useWarroomStream()
   const [activeTab, setActiveTab] = useState<'chat' | 'auth' | 'tasks' | 'board' | 'settings'>('chat')
   const [editingBossOpen, setEditingBossOpen] = useState(false)
   const [restarting, setRestarting] = useState(false)
   const [shuttingDown, setShuttingDown] = useState(false)
   const [shutdownDone, setShutdownDone] = useState(false)
+  const { state, connected, snapshotFresh, activePort, errorMsg, setErrorMsg, refreshState, retryConnect } = useWarroomStream({ paused: restarting })
+
+  const runtimeMode = state?.runtime?.mode ?? 'web'
+  const portLabel = activePort ? `（端口 ${activePort}）` : ''
 
   const roster = state?.kernel?.adapterRoster ?? []
   const bossAgent = state?.agents?.find((a) => a.id === 'boss')
@@ -53,18 +56,30 @@ export default function App() {
 
   async function handleRestartServer() {
     if (restarting) return
-    if (!window.confirm('确认重启 18960 后端服务并刷新页面？（约 2~3 秒后自动重连，不会弹出黑框）')) return
+    if (!window.confirm(`确认重启本地后端服务${portLabel}并刷新页面？（约 2~3 秒后自动重连，不会弹出黑框）`)) return
+    const prevBootId = state?.runtime?.bootId ?? null
     setRestarting(true)
     setErrorMsg(null)
     try {
-      await apiPost('/api/restart', {})
+      const res = await apiPost<{ ok?: boolean; mode?: 'desktop' | 'web'; bootId?: string }>('/api/restart', {})
+      const effectiveMode = res?.mode ?? runtimeMode
+      if (effectiveMode === 'desktop') {
+        // 桌面端由 Tauri BackendManager 接管退出码 75 并导航至新动态端口，不再盲轮询旧端口
+        await new Promise((r) => window.setTimeout(r, 15000))
+        setErrorMsg('桌面端后端重启耗时较长，如未自动恢复请点击重试或重启桌面应用。')
+        setRestarting(false)
+        return
+      }
       await new Promise((r) => window.setTimeout(r, 900))
       for (let i = 0; i < 24; i++) {
         try {
-          const res = await fetch('/api/state', { cache: 'no-store' })
-          if (res.ok) {
-            window.location.reload()
-            return
+          const healthRes = await fetch('/api/health', { cache: 'no-store' })
+          if (healthRes.ok) {
+            const health = (await healthRes.json()) as { ok?: boolean; ready?: boolean; bootId?: string }
+            if (health.ok && health.ready && health.bootId && (!prevBootId || health.bootId !== prevBootId)) {
+              window.location.reload()
+              return
+            }
           }
         } catch {
           // 等待新进程完成端口监听
@@ -81,7 +96,7 @@ export default function App() {
 
   async function handleShutdownServer() {
     if (shuttingDown || shutdownDone) return
-    if (!window.confirm('确认关闭本地后端服务（18960）？关闭后页面将断开连接，下次重新启动即可。')) return
+    if (!window.confirm(`确认关闭本地后端服务${portLabel}？关闭后页面将断开连接，下次重新启动即可。`)) return
     setShuttingDown(true)
     setErrorMsg(null)
     try {
@@ -217,7 +232,11 @@ export default function App() {
       {restarting && (
         <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-xl bg-amber-50 border border-amber-300 text-amber-800 text-xs font-medium shadow-md flex items-center gap-2">
           <RotateCw className="w-3.5 h-3.5 animate-spin" />
-          <span>正在重启 18960 后端服务，约 2~3 秒后自动刷新重连...</span>
+          <span>
+            {runtimeMode === 'desktop'
+              ? `正在重启桌面端后端服务${portLabel}，桌面宿主将自动切换到新实例...`
+              : `正在重启本地后端服务${portLabel}，约 2~3 秒后自动刷新重连...`}
+          </span>
         </div>
       )}
 
@@ -241,8 +260,11 @@ export default function App() {
           <ChatWorkspace
             state={state}
             connected={connected}
+            snapshotFresh={snapshotFresh}
+            activePort={activePort}
             errorMsg={errorMsg}
             onRefresh={refreshState}
+            onRetryConnect={retryConnect}
           />
         </div>
 

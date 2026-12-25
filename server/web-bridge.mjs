@@ -26,6 +26,13 @@ import { createFileProxy } from './core/security/file-proxy.mjs';
 import { createGrantManager } from './core/security/grant-manager.mjs';
 import { createCircuitBreaker, createTaskStateMachine } from './core/state-machine.mjs';
 import { createTunnelManager } from './core/tunnel-manager.mjs';
+import { acquireDataDirLock } from './core/instance-lock.mjs';
+import {
+  SERVICE_NAME,
+  resolveDataDir,
+  publishRuntimeInfo,
+  cleanupRuntimeInfo,
+} from './core/runtime-discovery.mjs';
 import {
   CALLABLE_AGENT_IDS,
   DEFAULT_DB_PATH,
@@ -57,6 +64,15 @@ const DASHBOARD_HTML_PATH = path.join(PROJECT_ROOT, 'web', 'legacy', 'dashboard.
 const WEB_DIST_DIR = path.join(PROJECT_ROOT, 'web', 'dist');
 const DEFAULT_REMOTE_AUTH_PATH = path.join(PROJECT_ROOT, 'data', 'remote-auth.json');
 const DEFAULT_OUTPUT_DIR = path.join(PROJECT_ROOT, 'output');
+const RESTART_EXIT_CODE = 75;
+const APP_VERSION = (() => {
+  try {
+    const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, 'package.json'), 'utf8'));
+    return String(pkg?.version || '0.0.0');
+  } catch {
+    return '0.0.0';
+  }
+})();
 
 const STATIC_MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -145,6 +161,18 @@ function parseHost(argv, defaultHost = '127.0.0.1') {
     if (argv[i] === '--host' && i + 1 < argv.length) return argv[i + 1];
   }
   return process.env.WARROOM_HOST || defaultHost;
+}
+
+function parseDesktopMode(argv) {
+  if (argv.includes('--desktop-mode')) return true;
+  return String(process.env.WARROOM_DESKTOP_MODE || '').trim() === '1';
+}
+
+function parseDataDirArg(argv) {
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--data-dir' && i + 1 < argv.length) return argv[i + 1];
+  }
+  return process.env.WARROOM_DATA_DIR || '';
 }
 
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
@@ -389,27 +417,60 @@ function parseCookies(req) {
  * Create the unified Warroom HTTP/SSE + RoomOrchestrator server.
  */
 export function createWarroomServer(options = {}) {
+  const desktopMode = Boolean(options.desktopMode);
+  const mode = desktopMode ? 'desktop' : 'web';
   const port = options.port ?? 18960;
-  const host = options.host || '127.0.0.1';
+  const host = desktopMode ? '127.0.0.1' : options.host || '127.0.0.1';
+  const bootId = options.bootId || `boot_${crypto.randomBytes(12).toString('hex')}`;
+
+  // Read management token once and immediately scrub from process.env so child processes never inherit it
+  const envInstanceToken = String(process.env.WARROOM_INSTANCE_TOKEN || '').trim();
+  if (Object.hasOwn(process.env, 'WARROOM_INSTANCE_TOKEN')) {
+    delete process.env.WARROOM_INSTANCE_TOKEN;
+  }
+  const instanceToken =
+    typeof options.instanceToken === 'string' && options.instanceToken.trim()
+      ? options.instanceToken.trim()
+      : envInstanceToken || (desktopMode ? crypto.randomBytes(32).toString('hex') : '');
+
   const warroomRoot = PROJECT_ROOT;
   const storageRoot = options.workspaceRoot || PROJECT_ROOT;
-  const dbPath = options.dbPath || process.env.WARROOM_DB_PATH || DEFAULT_DB_PATH;
-  const remoteAuthPath = options.remoteAuthPath || DEFAULT_REMOTE_AUTH_PATH;
-  const outputDir = options.outputDir || DEFAULT_OUTPUT_DIR;
-  const avatarsDir = options.avatarsDir || path.join(storageRoot, 'data', 'avatars');
+  const dataDir = resolveDataDir({
+    dataDir: options.dataDir,
+    workspaceRoot: options.workspaceRoot,
+    projectRoot: PROJECT_ROOT,
+  });
+  const dbPath = options.dbPath || process.env.WARROOM_DB_PATH || path.join(dataDir, 'warroom.db');
+  const remoteAuthPath = options.remoteAuthPath || path.join(dataDir, 'remote-auth.json');
+  const outputDir = options.outputDir || (options.dataDir ? path.join(dataDir, 'output') : DEFAULT_OUTPUT_DIR);
+  const avatarsDir = options.avatarsDir || path.join(dataDir, 'avatars');
   const webDistDir = options.webDistDir || options.webNextDistDir || WEB_DIST_DIR;
-  const runtimeDir = options.runtimeDir || path.join(storageRoot, 'data', 'runtime');
-  const memoryDir = options.memoryDir || path.join(storageRoot, 'memory');
+  const runtimeDir = options.runtimeDir || path.join(dataDir, 'runtime');
+  const memoryDir = options.memoryDir || (options.dataDir ? path.join(dataDir, 'memory') : path.join(storageRoot, 'memory'));
+
+  const shouldLockDataDir = options.disableDataDirLock !== true && dbPath !== ':memory:';
+  const dataDirLock = shouldLockDataDir
+    ? acquireDataDirLock({ dataDir, mode, port: port > 0 ? port : 0, bootId })
+    : null;
+
+  let actualBoundPort = port > 0 ? port : 0;
+  const getSelfPort = () => actualBoundPort || (port > 0 ? port : 18960);
+  let serverReady = false;
+  let runtimePublished = false;
+
+  // Desktop one-time tickets & independent browser sessions (cleared on every restart)
+  const desktopTickets = new Map();
+  const desktopSessions = new Map();
 
   const configCenter =
     options.configCenter ||
     createConfigCenter({
-      secretsPath: options.secretsPath,
-      agentProfilesPath: options.agentProfilesPath,
-      roomProfilesPath: options.roomProfilesPath,
-      workspaceConfigPath: options.workspaceConfigPath,
-      profilePath: options.profilePath,
-      customAgentsPath: options.customAgentsPath,
+      secretsPath: options.secretsPath || path.join(dataDir, 'secrets.local.json'),
+      agentProfilesPath: options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json'),
+      roomProfilesPath: options.roomProfilesPath || path.join(dataDir, 'room-profiles.json'),
+      workspaceConfigPath: options.workspaceConfigPath || path.join(dataDir, 'workspace-config.json'),
+      profilePath: options.profilePath || path.join(dataDir, 'profile.md'),
+      customAgentsPath: options.customAgentsPath || path.join(dataDir, 'custom-agents.json'),
     });
 
   let activeWorkspaceRoot = options.workspaceRoot
@@ -459,15 +520,15 @@ export function createWarroomServer(options = {}) {
   const escapeHatchService =
     options.escapeHatchService ||
     createEscapeHatchService({
-      filePath: options.escapeHatchPath || path.join(storageRoot, 'data', 'escape-hatch.json'),
+      filePath: options.escapeHatchPath || path.join(dataDir, 'escape-hatch.json'),
     });
   const rosterService =
     options.rosterService ||
     createRosterService({
-      filePath: options.rosterPath || path.join(storageRoot, 'data', 'roster.json'),
+      filePath: options.rosterPath || path.join(dataDir, 'roster.json'),
     });
   {
-    const legacyProfilesPath = options.agentProfilesPath || path.join(storageRoot, 'data', 'agent-profiles.json');
+    const legacyProfilesPath = options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json');
     const legacyExists =
       !Array.isArray(options.adapters) ||
       fs.existsSync(legacyProfilesPath) ||
@@ -478,7 +539,7 @@ export function createWarroomServer(options = {}) {
       secrets: configCenter.loadSecrets(),
       runners: loadRunners(),
       legacyExists,
-      selfPort: port,
+      selfPort: getSelfPort(),
     });
   }
   const demoModeEnv = Boolean(options.demoMode || String(process.env.WARROOM_DEMO_MODE || '').trim() === '1');
@@ -520,11 +581,10 @@ export function createWarroomServer(options = {}) {
   const tunnelManager =
     options.tunnelManager ||
     createTunnelManager({
-      configPath: options.tunnelConfigPath || path.join(storageRoot, 'data', 'tunnel-config.json'),
+      configPath: options.tunnelConfigPath || path.join(dataDir, 'tunnel-config.json'),
       auditLogger,
       onStatusChange: () => broadcastState(),
     });
-  let actualBoundPort = port;
   const getAgentMaxGrantLevel = (agentId) => {
     const ad = registry.get(agentId);
     if (ad?.capabilities?.maxGrantLevel) return ad.capabilities.maxGrantLevel;
@@ -643,7 +703,7 @@ export function createWarroomServer(options = {}) {
             persona: curProfiles.hakimi.persona,
             apiKeyResolver: () => customOpenAi.apiKey || '',
             proxyConfig: curProxy,
-            selfPort: actualBoundPort,
+            selfPort: getSelfPort(),
           });
           list.push({ type: 'openai-compat', adapter: compatFallback });
         } catch {}
@@ -779,7 +839,7 @@ export function createWarroomServer(options = {}) {
       autoReadInWorkMode: Boolean(agentCfg.autoReadInWorkMode),
       maxGrantLevel: agentCfg.maxGrantLevel || 'L1',
       isCustom: true,
-      selfPort: port,
+      selfPort: getSelfPort(),
       baseUrl: agentCfg.baseUrl,
       model: agentCfg.model,
       requireApiKey: agentCfg.requireApiKey !== false,
@@ -843,7 +903,7 @@ export function createWarroomServer(options = {}) {
 
     const curSecrets = configCenter.loadSecrets();
     const curProxy = configCenter.getProxyConfig(curSecrets);
-    const selfPort = actualBoundPort || port;
+    const selfPort = getSelfPort();
     let adapter = null;
 
     if (member.driver === 'antigravity') {
@@ -984,7 +1044,7 @@ export function createWarroomServer(options = {}) {
   }
   if (demoModeEnv && rosterService.listMembers({ includeDisabled: true }).length === 0) {
     for (const tpl of DEFAULT_DEMO_MEMBERS) {
-      const saved = rosterService.saveMember(tpl, { createOnly: false, selfPort: actualBoundPort || port });
+      const saved = rosterService.saveMember(tpl, { createOnly: false, selfPort: getSelfPort() });
       void syncRosterMemberRuntime(saved);
     }
   }
@@ -1004,6 +1064,86 @@ export function createWarroomServer(options = {}) {
     return Boolean(bearer && tokenMatches(bearer[1].trim()));
   }
 
+  function timingSafeStrEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+  }
+
+  function instanceTokenMatches(candidate) {
+    if (!instanceToken) return false;
+    return timingSafeStrEqual(String(candidate || '').trim(), instanceToken);
+  }
+
+  function hasValidInstanceToken(req) {
+    const raw = req.headers['x-instance-token'];
+    if (raw === undefined) return false;
+    return instanceTokenMatches(Array.isArray(raw) ? raw[0] : raw);
+  }
+
+  function verifyDesktopHostAndOrigin(req) {
+    if (!isTrustedLocalRequest(req)) {
+      return { ok: false, statusCode: 403, errorCode: 'DESKTOP_LOOPBACK_REQUIRED', error: '桌面模式仅允许本机回环访问' };
+    }
+    const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+    const expectedHost = actualBoundPort > 0 ? `127.0.0.1:${actualBoundPort}` : '';
+    const hostOk = expectedHost
+      ? hostHeader === expectedHost || hostHeader === `localhost:${actualBoundPort}`
+      : /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(hostHeader);
+    if (!hostOk) {
+      return { ok: false, statusCode: 403, errorCode: 'INVALID_HOST_HEADER', error: `桌面模式拒绝非法 Host: ${hostHeader}` };
+    }
+    if (req.headers.origin !== undefined) {
+      const originStr = String(req.headers.origin || '').trim();
+      let originOk = false;
+      try {
+        const parsed = new URL(originStr);
+        originOk =
+          parsed.protocol === 'http:' &&
+          (expectedHost
+            ? parsed.host.toLowerCase() === expectedHost || parsed.host.toLowerCase() === `localhost:${actualBoundPort}`
+            : parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      } catch {
+        originOk = false;
+      }
+      if (!originOk) {
+        return { ok: false, statusCode: 403, errorCode: 'ORIGIN_REJECTED', error: `桌面模式拒绝跨站 Origin: ${originStr}` };
+      }
+    }
+    return { ok: true };
+  }
+
+  function issueDesktopTicket(ttlMs = 30000) {
+    const now = Date.now();
+    for (const [tk, meta] of desktopTickets.entries()) {
+      if (meta.expiresAt <= now) desktopTickets.delete(tk);
+    }
+    const ticket = `dtk_${crypto.randomBytes(24).toString('hex')}`;
+    const expiresAt = now + ttlMs;
+    desktopTickets.set(ticket, { expiresAt });
+    return { ticket, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  function consumeDesktopTicket(rawTicket) {
+    const ticket = String(rawTicket || '').trim();
+    if (!ticket) return null;
+    const rec = desktopTickets.get(ticket);
+    if (!rec) return null;
+    desktopTickets.delete(ticket);
+    if (Date.now() > rec.expiresAt) return null;
+    const sessionId = `dsess_${crypto.randomBytes(24).toString('hex')}`;
+    desktopSessions.set(sessionId, { createdAt: Date.now() });
+    return sessionId;
+  }
+
+  function hasValidDesktopSession(req) {
+    const cookies = parseCookies(req);
+    const sid = cookies.get('warroom_desktop_session');
+    if (!sid) return false;
+    return desktopSessions.has(sid);
+  }
+
   function authenticateHumanControl(req, url) {
     if (req.headers['x-warroom-session'] !== undefined) {
       return {
@@ -1012,6 +1152,31 @@ export function createWarroomServer(options = {}) {
         error: 'MCP 会话请求禁止访问人类控制台接口',
       };
     }
+
+    if (desktopMode) {
+      const hostCheck = verifyDesktopHostAndOrigin(req);
+      if (!hostCheck.ok) return hostCheck;
+      if (req.headers['x-instance-token'] !== undefined) {
+        if (hasValidInstanceToken(req)) {
+          return { ok: true, actorType: 'desktop_manager', actorId: 'tauri', authenticated: true };
+        }
+        return { ok: false, errorCode: 'INVALID_INSTANCE_TOKEN', error: '桌面管理凭据无效' };
+      }
+      if (!hasValidDesktopSession(req)) {
+        return { ok: false, errorCode: 'DESKTOP_SESSION_REQUIRED', error: '桌面会话未认证或已失效，请重新打开窗口' };
+      }
+      const cookies = parseCookies(req);
+      const headerHuman = req.headers['x-human-token'];
+      if (headerHuman !== undefined) {
+        return controlAuth.authenticateHumanToken(String(headerHuman));
+      }
+      const cookieHuman = cookies.get('warroom_human_token');
+      if (cookieHuman) {
+        return controlAuth.authenticateHumanToken(String(cookieHuman));
+      }
+      return { ok: false, errorCode: 'HUMAN_AUTH_REQUIRED', error: '缺少桌面人类控制台认证' };
+    }
+
     const originHeader = req.headers.origin;
     if (originHeader !== undefined) {
       const originStr = String(originHeader || '').trim();
@@ -1111,6 +1276,13 @@ export function createWarroomServer(options = {}) {
       .all();
     return {
       ok: true,
+      runtime: {
+        service: SERVICE_NAME,
+        version: APP_VERSION,
+        mode,
+        port: actualBoundPort,
+        bootId,
+      },
       agents,
       messages,
       tasks,
@@ -1514,6 +1686,7 @@ export function createWarroomServer(options = {}) {
   let closePromise = null;
   const close = () => {
     if (closePromise) return closePromise;
+    serverReady = false;
     closePromise = (async () => {
       activeTurnController?.abort();
       await tunnelManager.dispose();
@@ -1530,6 +1703,8 @@ export function createWarroomServer(options = {}) {
         } catch {}
       }
       sseClients.clear();
+      desktopTickets.clear();
+      desktopSessions.clear();
       grantManager.dispose();
       approvalGate.dispose();
       for (const ad of registry.list()) {
@@ -1545,6 +1720,15 @@ export function createWarroomServer(options = {}) {
         server.closeAllConnections?.();
       } catch {}
       await new Promise((resolve) => server.close(() => resolve()));
+      if (runtimePublished) {
+        try {
+          cleanupRuntimeInfo(dataDir, bootId);
+        } catch {}
+        runtimePublished = false;
+      }
+      try {
+        dataDirLock?.release();
+      } catch {}
     })();
     return closePromise;
   };
@@ -1552,7 +1736,7 @@ export function createWarroomServer(options = {}) {
   let isRestarting = false;
 
   const restartServer = async () => {
-    if (isRestarting) return { ok: true, restarting: true, alreadyRestarting: true };
+    if (isRestarting) return { ok: true, restarting: true, alreadyRestarting: true, mode, bootId };
     isRestarting = true;
     auditLogger.record({
       eventType: 'server_restart',
@@ -1561,8 +1745,18 @@ export function createWarroomServer(options = {}) {
       action: `${host}:${actualBoundPort}`,
     });
     if (typeof options.restartHandler === 'function') {
-      await options.restartHandler({ host, port: actualBoundPort });
-      return { ok: true, restarting: true };
+      await options.restartHandler({ host, port: actualBoundPort, mode, bootId });
+      return { ok: true, restarting: true, mode, bootId };
+    }
+    if (desktopMode) {
+      // Desktop mode: never detached-spawn; exit with code 75 so Tauri BackendManager restarts cleanly
+      setTimeout(async () => {
+        try {
+          await close();
+        } catch {}
+        process.exit(RESTART_EXIT_CODE);
+      }, 120);
+      return { ok: true, restarting: true, mode: 'desktop', bootId };
     }
     setTimeout(async () => {
       try {
@@ -1573,16 +1767,16 @@ export function createWarroomServer(options = {}) {
         fs.mkdirSync(logDir, { recursive: true });
         const logFd = fs.openSync(path.join(logDir, 'web-bridge.log'), 'a');
         const entryScript = fileURLToPath(import.meta.url);
-        const child = spawn(
-          process.execPath,
-          [entryScript, '--port', String(actualBoundPort), '--host', host],
-          {
-            cwd: PROJECT_ROOT,
-            detached: true,
-            stdio: ['ignore', logFd, logFd],
-            windowsHide: true,
-          }
-        );
+        const spawnArgs = [entryScript, '--port', String(actualBoundPort), '--host', host];
+        if (options.dataDir) {
+          spawnArgs.push('--data-dir', dataDir);
+        }
+        const child = spawn(process.execPath, spawnArgs, {
+          cwd: PROJECT_ROOT,
+          detached: true,
+          stdio: ['ignore', logFd, logFd],
+          windowsHide: true,
+        });
         child.unref();
         fs.closeSync(logFd);
       } catch (err) {
@@ -1590,7 +1784,7 @@ export function createWarroomServer(options = {}) {
       }
       setTimeout(() => process.exit(0), 150);
     }, 120);
-    return { ok: true, restarting: true };
+    return { ok: true, restarting: true, mode: 'web', bootId };
   };
 
   const routeCtx = {
@@ -1691,12 +1885,105 @@ export function createWarroomServer(options = {}) {
     const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
 
     try {
+      // 0. Health & Desktop Management Plane (always no-store)
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        const trustedLocalProbe = isTrustedLocalRequest(req);
+        if (req.headers['x-instance-token'] !== undefined) {
+          if (!trustedLocalProbe || !hasValidInstanceToken(req)) {
+            return sendJson(res, 401, { ok: false, errorCode: 'INVALID_INSTANCE_TOKEN', error: '管理凭据无效' });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            ready: serverReady,
+            service: SERVICE_NAME,
+            version: APP_VERSION,
+            mode,
+            pid: process.pid,
+            port: actualBoundPort,
+            bootId,
+          });
+        }
+        const authedCaller = desktopMode
+          ? trustedLocalProbe && hasValidDesktopSession(req)
+          : trustedLocalProbe || (remoteAuth.enabled && requestHasValidToken(req, url));
+        const payload = {
+          ok: true,
+          ready: serverReady,
+          service: SERVICE_NAME,
+          version: APP_VERSION,
+          mode,
+          port: actualBoundPort,
+          bootId,
+        };
+        if (authedCaller) {
+          payload.pid = process.pid;
+        }
+        return sendJson(res, 200, payload);
+      }
+
+      if (desktopMode && req.method === 'POST' && url.pathname === '/api/desktop/ticket') {
+        const hostCheck = verifyDesktopHostAndOrigin(req);
+        if (!hostCheck.ok) {
+          return sendJson(res, hostCheck.statusCode || 403, {
+            ok: false,
+            errorCode: hostCheck.errorCode,
+            error: hostCheck.error,
+          });
+        }
+        if (!hasValidInstanceToken(req)) {
+          return sendJson(res, 401, { ok: false, errorCode: 'INVALID_INSTANCE_TOKEN', error: '需要桌面管理凭据' });
+        }
+        const issued = issueDesktopTicket();
+        return sendJson(res, 200, { ok: true, ...issued });
+      }
+
       // 1. Dedicated Loopback-only Pull/MCP Adapter Control Plane
       if (await adapterRoutes(req, res, url)) return;
 
       // 2. Dashboard / Human Control Auth Check
       const trustedLocal = isTrustedLocalRequest(req);
-      if (!trustedLocal && !remoteAuth.enabled) {
+      if (desktopMode) {
+        const hostCheck = verifyDesktopHostAndOrigin(req);
+        if (!hostCheck.ok) {
+          return sendJson(res, hostCheck.statusCode || 403, {
+            ok: false,
+            errorCode: hostCheck.errorCode,
+            error: hostCheck.error,
+          });
+        }
+        // Single-use ticket redemption -> HttpOnly desktop session + human token cookies -> 302 clean URL
+        if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has('ticket')) {
+          const sid = consumeDesktopTicket(url.searchParams.get('ticket'));
+          if (!sid) {
+            res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end('<!doctype html><meta charset="utf-8"><title>桌面会话无效</title><p>桌面访问票据无效或已过期，请从托盘或主窗口重新打开。</p>');
+            return;
+          }
+          res.writeHead(302, {
+            Location: '/',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': [
+              `warroom_desktop_session=${sid}; HttpOnly; Path=/; SameSite=Strict`,
+              `warroom_human_token=${controlAuth.getHumanToken()}; HttpOnly; Path=/; SameSite=Strict`,
+            ],
+          });
+          res.end();
+          return;
+        }
+        const desktopAuthed = hasValidDesktopSession(req) || hasValidInstanceToken(req);
+        if (!desktopAuthed) {
+          if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+            res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end('<!doctype html><meta charset="utf-8"><title>需要桌面认证</title><p>请通过 Human-AI Studio 桌面应用或托盘入口打开本页面。</p>');
+            return;
+          }
+          return sendJson(res, 401, {
+            ok: false,
+            errorCode: 'DESKTOP_SESSION_REQUIRED',
+            error: '桌面会话未认证或已失效',
+          });
+        }
+      } else if (!trustedLocal && !remoteAuth.enabled) {
         if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
           res.writeHead(403, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
           res.end(REMOTE_DISABLED_HTML);
@@ -1853,7 +2140,7 @@ export function createWarroomServer(options = {}) {
         res.write(`event: state\ndata: ${JSON.stringify(getFullState())}\n\n`);
         const keepaliveTimer = setInterval(() => {
           try {
-            res.write(': ping\n\n');
+            res.write(`event: ping\ndata: ${JSON.stringify({ ts: Date.now(), bootId })}\n\n`);
           } catch {
             clearInterval(keepaliveTimer);
             sseClients.delete(res);
@@ -1887,15 +2174,49 @@ export function createWarroomServer(options = {}) {
 
   const start = () =>
     new Promise((resolve, reject) => {
-      for (const ad of registry.list()) {
-        if (ad.mode === 'pull') controlAuth.rotateBootstrapKey(ad.agentId);
-      }
-      server.once('error', reject);
+      const onListenError = (err) => {
+        try {
+          dataDirLock?.release();
+        } catch {}
+        reject(err);
+      };
+      server.once('error', onListenError);
       server.listen(port, host, () => {
+        server.removeListener('error', onListenError);
         const addr = server.address();
         const actualPort = typeof addr === 'object' ? addr.port : port;
         actualBoundPort = actualPort;
-        resolve({ host, port: actualPort, url: `http://${host}:${actualPort}` });
+        try {
+          dataDirLock?.updatePort(actualPort);
+          for (const ad of registry.list()) {
+            if (ad.mode === 'pull') controlAuth.rotateBootstrapKey(ad.agentId);
+          }
+          if (dbPath !== ':memory:' && options.publishRuntime !== false) {
+            publishRuntimeInfo(dataDir, {
+              version: APP_VERSION,
+              mode,
+              pid: process.pid,
+              port: actualPort,
+              bootId,
+            });
+            runtimePublished = true;
+          }
+          serverReady = true;
+        } catch (err) {
+          void close().finally(() => reject(err));
+          return;
+        }
+        resolve({
+          host,
+          port: actualPort,
+          url: `http://${host}:${actualPort}`,
+          service: SERVICE_NAME,
+          version: APP_VERSION,
+          mode,
+          pid: process.pid,
+          bootId,
+          dataDir,
+        });
       });
     });
 
@@ -1904,6 +2225,11 @@ export function createWarroomServer(options = {}) {
     start,
     close,
     db,
+    dataDir,
+    bootId,
+    mode,
+    version: APP_VERSION,
+    issueDesktopTicket: desktopMode ? issueDesktopTicket : null,
     configCenter,
     controlAuth,
     auditLogger,
@@ -1929,22 +2255,58 @@ const isEntrypoint =
   process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isEntrypoint) {
-  const port = parsePort(process.argv.slice(2));
-  const host = parseHost(process.argv.slice(2), '0.0.0.0');
-  const instance = createWarroomServer({ port, host, exitOnShutdown: true });
+  const argv = process.argv.slice(2);
+  const desktopMode = parseDesktopMode(argv);
+  const port = parsePort(argv);
+  const host = desktopMode ? '127.0.0.1' : parseHost(argv, '0.0.0.0');
+  const dataDirArg = parseDataDirArg(argv);
+  let instance;
+  try {
+    instance = createWarroomServer({
+      port,
+      host,
+      desktopMode,
+      dataDir: dataDirArg || undefined,
+      exitOnShutdown: true,
+    });
+  } catch (err) {
+    console.error(`[agent-warroom] Startup aborted (${err?.errorCode || 'INIT_ERROR'}):`, err?.message || err);
+    process.exit(err?.errorCode === 'DATA_DIR_LOCKED' ? 74 : 1);
+  }
+  const gracefulExit = (code = 0) => {
+    void instance.close().then(() => process.exit(code));
+  };
   instance
     .start()
     .then((info) => {
-      console.log(`[agent-warroom] Orchestrator & Web Console listening on ${info.url}`);
+      console.log(`[agent-warroom] Orchestrator & Web Console listening on ${info.url} (mode=${info.mode})`);
+      if (!desktopMode && host !== '127.0.0.1' && host !== 'localhost' && host !== '::1') {
+        const remoteState = instance.getFullState ? '已启用远端口令鉴权（仅本机免口令）' : '请确认远端访问开关状态';
+        console.log(`[agent-warroom] [安全提示] 当前绑定非回环地址 ${host}:${info.port}，${remoteState}。`);
+      }
+      if (desktopMode) {
+        const readyPayload = {
+          event: 'ready',
+          service: info.service,
+          version: info.version,
+          mode: info.mode,
+          pid: info.pid,
+          port: info.port,
+          bootId: info.bootId,
+        };
+        process.stdout.write(`${JSON.stringify(readyPayload)}\n`);
+      }
     })
     .catch((err) => {
       console.error('[agent-warroom] Failed to start server:', err);
       process.exit(1);
     });
-  const gracefulExit = () => {
-    void instance.close().then(() => process.exit(0));
-  };
-  process.on('SIGINT', gracefulExit);
-  process.on('SIGTERM', gracefulExit);
-  process.on('SIGBREAK', gracefulExit);
+  process.on('SIGINT', () => gracefulExit(0));
+  process.on('SIGTERM', () => gracefulExit(0));
+  process.on('SIGBREAK', () => gracefulExit(0));
+  if (desktopMode) {
+    process.stdin.resume();
+    process.stdin.on('end', () => gracefulExit(0));
+    process.stdin.on('close', () => gracefulExit(0));
+  }
 }

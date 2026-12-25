@@ -8,6 +8,7 @@ import { createAntigravityAdapter, createAdapterControlServer } from './adapters
 import { createControlAuth } from './core/control-auth.mjs';
 import { createBlackboardService } from './core/memory/blackboard.mjs';
 import { createChatHistoryService } from './core/memory/chat-history.mjs';
+import { discoverBridgeEndpoint, resolveDataDir } from './core/runtime-discovery.mjs';
 
 const SERVER_INFO = {
   name: 'agent-warroom',
@@ -151,30 +152,58 @@ function httpRequestJson(urlStr, { method = 'GET', headers = {}, body = null, ti
 
 /**
  * Authenticated loopback bridge client replacing direct warroom.db access.
- * Automatically re-reads bootstrap key and re-handshakes on HTTP 401.
+ * Supports dynamic loopback discovery via <dataDir>/runtime.json, health verification,
+ * and bounded re-discovery + re-handshake without blindly replaying non-idempotent writes.
  */
 export function createMcpBridgeClient({
-  baseUrl = process.env.WARROOM_BRIDGE_URL || 'http://127.0.0.1:18960',
+  baseUrl = process.env.WARROOM_BRIDGE_URL || '',
+  dataDir = resolveDataDir({ projectRoot: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..') }),
+  fallbackUrl = 'http://127.0.0.1:18960',
   agentId = 'antigravity',
-  bootstrapKeyPath = process.env.WARROOM_BOOTSTRAP_KEY_PATH ||
-    path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'runtime', `mcp-${String(agentId || 'antigravity').toLowerCase()}.key`),
+  bootstrapKeyPath = '',
   heartbeatIntervalMs = 10000,
 } = {}) {
-  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
-  if (!LOOPBACK_URL_RE.test(cleanBase)) {
-    throw new Error(`MCP 桥接客户端仅允许连接本机回环地址，拒绝: ${cleanBase}`);
+  const explicitBase = String(baseUrl || '').trim().replace(/\/+$/, '');
+  if (explicitBase && !LOOPBACK_URL_RE.test(explicitBase)) {
+    throw new Error(`MCP 桥接客户端仅允许连接本机回环地址，拒绝: ${explicitBase}`);
   }
+  const resolvedKeyPath =
+    bootstrapKeyPath ||
+    process.env.WARROOM_BOOTSTRAP_KEY_PATH ||
+    path.join(path.resolve(dataDir), 'runtime', `mcp-${String(agentId || 'antigravity').toLowerCase()}.key`);
 
+  let activeBase = explicitBase || String(fallbackUrl || 'http://127.0.0.1:18960').replace(/\/+$/, '');
+  let activeBootId = null;
   let sessionId = null;
   let sessionToken = null;
   let heartbeatTimer = null;
 
-  const openSession = async () => {
-    if (!fs.existsSync(bootstrapKeyPath)) {
-      throw new Error(`未找到启动密钥文件: ${bootstrapKeyPath}`);
+  const refreshTarget = async () => {
+    const discovered = await discoverBridgeEndpoint({
+      explicitUrl: explicitBase,
+      dataDir,
+      fallbackUrl,
+    });
+    const candidate = String(discovered.baseUrl || '').replace(/\/+$/, '');
+    if (!LOOPBACK_URL_RE.test(candidate)) {
+      throw new Error(`MCP 桥接客户端仅允许连接本机回环地址，拒绝: ${candidate}`);
     }
-    const bootstrapKey = fs.readFileSync(bootstrapKeyPath, 'utf8').trim();
-    const res = await httpRequestJson(`${cleanBase}/api/adapter/session/open`, {
+    if (candidate !== activeBase || (discovered.bootId && discovered.bootId !== activeBootId)) {
+      sessionId = null;
+      sessionToken = null;
+    }
+    activeBase = candidate;
+    activeBootId = discovered.bootId || activeBootId;
+    return discovered;
+  };
+
+  const openSession = async () => {
+    await refreshTarget();
+    if (!fs.existsSync(resolvedKeyPath)) {
+      throw new Error(`未找到启动密钥文件: ${resolvedKeyPath}`);
+    }
+    const bootstrapKey = fs.readFileSync(resolvedKeyPath, 'utf8').trim();
+    const res = await httpRequestJson(`${activeBase}/api/adapter/session/open`, {
       method: 'POST',
       body: { agent_id: agentId, pid: process.pid, bootstrap_key: bootstrapKey },
     });
@@ -186,12 +215,17 @@ export function createMcpBridgeClient({
     return res.data;
   };
 
-  const requestWithAutoReauth = async (method, apiPath, body = null, { timeoutMs = 30000 } = {}) => {
+  const requestWithAutoReauth = async (
+    method,
+    apiPath,
+    body = null,
+    { timeoutMs = 30000, retryOnNetworkError = true } = {}
+  ) => {
     if (!sessionId || !sessionToken) {
       await openSession();
     }
     const callOnce = () =>
-      httpRequestJson(`${cleanBase}${apiPath}`, {
+      httpRequestJson(`${activeBase}${apiPath}`, {
         method,
         body,
         timeoutMs,
@@ -201,9 +235,17 @@ export function createMcpBridgeClient({
         },
       });
 
-    let res = await callOnce();
+    let res;
+    try {
+      res = await callOnce();
+    } catch (err) {
+      if (!retryOnNetworkError) throw err;
+      // Connection refused / reset after backend restart -> rediscover port & re-handshake once
+      await openSession();
+      res = await callOnce();
+    }
     if (res.statusCode === 401) {
-      // Re-read bootstrap key and re-handshake once on 401 (e.g. orchestrator restarted or key rotated)
+      // Re-discover target, re-read bootstrap key and re-handshake once on 401
       await openSession();
       res = await callOnce();
     }
@@ -235,7 +277,7 @@ export function createMcpBridgeClient({
     stopHeartbeat();
     if (!sessionId || !sessionToken) return;
     try {
-      await httpRequestJson(`${cleanBase}/api/adapter/session/close`, {
+      await httpRequestJson(`${activeBase}/api/adapter/session/close`, {
         method: 'POST',
         headers: {
           Authorization: `Bearer ${sessionToken}`,
@@ -253,7 +295,7 @@ export function createMcpBridgeClient({
       return { ok: false, skipped: true };
     }
     try {
-      const res = await httpRequestJson(`${cleanBase}/api/adapter/session/handoff`, {
+      const res = await httpRequestJson(`${activeBase}/api/adapter/session/handoff`, {
         method: 'POST',
         body: {},
         headers: {
@@ -276,15 +318,21 @@ export function createMcpBridgeClient({
         return requestWithAutoReauth('POST', '/api/adapter/poll', { wait_ms: waitMs }, { timeoutMs: waitMs + 5000 });
       }
       case 'warroom_pull_submit':
-        return requestWithAutoReauth('POST', '/api/adapter/submit', {
-          invocation_id: args.invocation_id,
-          grant_id: args.grant_id || null,
-          nonce: args.nonce,
-          timestamp_ms: Date.now(),
-          raw_content: args.raw_content || '',
-          content: args.content || '',
-          room_meta: args.room_meta || null,
-        });
+        // Do not auto-replay non-idempotent submit on ambiguous network errors
+        return requestWithAutoReauth(
+          'POST',
+          '/api/adapter/submit',
+          {
+            invocation_id: args.invocation_id,
+            grant_id: args.grant_id || null,
+            nonce: args.nonce,
+            timestamp_ms: Date.now(),
+            raw_content: args.raw_content || '',
+            content: args.content || '',
+            room_meta: args.room_meta || null,
+          },
+          { retryOnNetworkError: false }
+        );
       case 'warroom_pull_heartbeat':
         return requestWithAutoReauth('POST', '/api/adapter/heartbeat', {});
       case 'warroom_pull_ack_cancel':
@@ -298,17 +346,22 @@ export function createMcpBridgeClient({
         return requestWithAutoReauth('GET', `/api/adapter/read?limit=${encodeURIComponent(limit)}`);
       }
       case 'warroom_pull_post':
-        return requestWithAutoReauth('POST', '/api/adapter/post', {
-          content: args.content || '',
-          topic: args.topic || 'general',
-          intent: args.intent || 'report',
-          task_id: args.task_id ?? null,
-          task_action: args.task_action || null,
-          review_comment: args.review_comment || '',
-          result_summary: args.result_summary || '',
-          notify_peers: args.notify_peers !== false,
-          wait: Boolean(args.wait),
-        });
+        return requestWithAutoReauth(
+          'POST',
+          '/api/adapter/post',
+          {
+            content: args.content || '',
+            topic: args.topic || 'general',
+            intent: args.intent || 'report',
+            task_id: args.task_id ?? null,
+            task_action: args.task_action || null,
+            review_comment: args.review_comment || '',
+            result_summary: args.result_summary || '',
+            notify_peers: args.notify_peers !== false,
+            wait: Boolean(args.wait),
+          },
+          { retryOnNetworkError: false }
+        );
       default:
         throw new Error(`未知或已下线的工具: ${toolName}`);
     }

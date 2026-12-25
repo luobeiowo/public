@@ -2,14 +2,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createMcpBridgeClient } from '../server/mcp-server.mjs';
+import { resolveDataDir } from '../server/core/runtime-discovery.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const BASE_URL = process.env.WARROOM_BRIDGE_URL || 'http://127.0.0.1:18960';
+const PROJECT_ROOT = path.resolve(__dirname, '..');
+const DATA_DIR = resolveDataDir({ projectRoot: PROJECT_ROOT });
+const BASE_URL = process.env.WARROOM_BRIDGE_URL || '';
 const AGENT_ID = (process.env.WARROOM_AGENT || 'hakimi').trim().toLowerCase();
 const KEY_PATH =
   process.env.WARROOM_BOOTSTRAP_KEY_PATH ||
-  path.resolve(__dirname, '..', 'data', 'runtime', `mcp-${AGENT_ID}.key`);
+  path.join(DATA_DIR, 'runtime', `mcp-${AGENT_ID}.key`);
 
 const USAGE_HINT =
   '1) 当次唤醒回帖用 --submit-file <invocation_id> <nonce> <file>（若 task.grant_id 非空请加 --grant <grant_id>）；2) 若接单先回“收到开干”再改代码，干完活后务必用 --post-file <file> 主动回群汇报结果（可 @dafeiyu @codex 触发验收，支持 --task <id> --action submit_for_review）。';
@@ -33,6 +36,7 @@ async function connectWithRetry(client, retryMs = 2000, isStopping = () => false
 async function runWatcher() {
   const client = createMcpBridgeClient({
     baseUrl: BASE_URL,
+    dataDir: DATA_DIR,
     agentId: AGENT_ID,
     bootstrapKeyPath: KEY_PATH,
     heartbeatIntervalMs: 8000,
@@ -122,6 +126,7 @@ function parseNamedOptions(argv) {
 async function runSubmit(invocationId, nonce, rawContent, grantId = null) {
   const client = createMcpBridgeClient({
     baseUrl: BASE_URL,
+    dataDir: DATA_DIR,
     agentId: AGENT_ID,
     bootstrapKeyPath: KEY_PATH,
   });
@@ -143,6 +148,7 @@ async function runSubmit(invocationId, nonce, rawContent, grantId = null) {
 async function runPost({ content, topic, intent, taskId, taskAction, resultSummary, notifyPeers, wait }) {
   const client = createMcpBridgeClient({
     baseUrl: BASE_URL,
+    dataDir: DATA_DIR,
     agentId: AGENT_ID,
     bootstrapKeyPath: KEY_PATH,
   });

@@ -277,7 +277,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
       setClearDeepseekKey(false)
       setClearOpenaiKey(false)
       setClearGeminiKey(false)
-      setNotice({ ok: true, text: '设置与成员人设已保存！名字/分工已同步，提示词变更必要时重启 18960 生效。' })
+      setNotice({ ok: true, text: '设置与成员人设已保存！名字/分工已同步，提示词变更必要时重启本地后端生效。' })
       await onRefresh()
     } catch (err) {
       setNotice({ ok: false, text: `保存失败：${String(err)}` })
@@ -365,7 +365,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
   }
 
   async function handleShutdown() {
-    if (!window.confirm('确认关闭本机 18960 后端服务？关闭后页面将断开连接，需要重新在终端启动。')) return
+    if (!window.confirm('确认关闭本地后端服务？关闭后页面将断开连接，需要重新启动。')) return
     setBusy(true)
     setNotice(null)
     try {
@@ -1128,7 +1128,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
                   className="px-3.5 py-2 rounded-xl bg-rose-50 text-rose-600 border border-rose-200 hover:bg-rose-100 text-xs font-semibold flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
                 >
                   <Power className="w-3.5 h-3.5" />
-                  <span>关闭 18960 服务</span>
+                  <span>关闭后端服务</span>
                 </button>
               </section>
             </div>

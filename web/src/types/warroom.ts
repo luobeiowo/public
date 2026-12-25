@@ -151,6 +151,13 @@ export interface WarroomState {
   roster?: RosterMember[]
   escapeHatch?: EscapeHatchState
   onboarding?: OnboardingState
+  runtime?: {
+    service: string
+    version: string
+    mode: 'desktop' | 'web'
+    port: number
+    bootId: string
+  }
   kernel?: {
     blackboard?: BlackboardSnapshot
     chatHistory?: {

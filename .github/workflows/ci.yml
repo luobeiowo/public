@@ -40,6 +40,9 @@ jobs:
       - name: Print Node.js version
         run: node -v
 
+      - name: Gate 0 - Version consistency check
+        run: node scripts/check-version-sync.mjs
+
       - name: Gate 1 - OSS preflight security and path scan
         run: npm run preflight
 

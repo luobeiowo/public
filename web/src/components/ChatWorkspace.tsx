@@ -27,8 +27,11 @@ import type { ChannelFaultItem, RealAgent, RealMessage, WarroomState } from '../
 interface ChatWorkspaceProps {
   state: WarroomState | null
   connected: boolean
+  snapshotFresh?: boolean
+  activePort?: number | null
   errorMsg: string | null
   onRefresh: () => Promise<void>
+  onRetryConnect?: () => void
 }
 
 interface PendingAttachment {
@@ -97,9 +100,13 @@ const RENDER_STEP = 40
 export function ChatWorkspace({
   state,
   connected,
+  snapshotFresh,
+  activePort,
   errorMsg,
   onRefresh,
+  onRetryConnect,
 }: ChatWorkspaceProps) {
+  const isLive = connected && (snapshotFresh ?? connected)
   const [activeSessionId, setActiveSessionId] = useState('general')
   const [searchText, setSearchText] = useState('')
   const [inputText, setInputText] = useState('')
@@ -186,7 +193,7 @@ export function ChatWorkspace({
         avatarText: generalProfile?.emoji || '群',
         avatarUrl: generalProfile?.avatarUrl || '',
         avatarClass: 'bg-indigo-100 text-indigo-700',
-        subtitle: `${onlineCount} / ${rList.length} Agent 在线`,
+        subtitle: isLive ? `${onlineCount} / ${rList.length} Agent 在线` : '连接已断开 · 状态待刷新',
       },
       ...(agents ?? [])
         .filter((ag) => ag.id !== 'boss')
@@ -200,7 +207,9 @@ export function ChatWorkspace({
             avatarText: ag.emoji || ag.id.slice(0, 2).toUpperCase(),
             avatarUrl: ag.avatar_url || '',
             avatarClass: getAvatarColor(ag.id),
-            subtitle: r ? `${r.online ? '在线' : '离线'} · ${r.level} · ${r.modelId}` : ag.role,
+            subtitle: isLive
+              ? (r ? `${r.online ? '在线' : '离线'} · ${r.level} · ${r.modelId}` : ag.role)
+              : '连接已断开 · 状态未知',
           }
         }),
       {
@@ -217,7 +226,7 @@ export function ChatWorkspace({
     const kw = searchText.trim().toLowerCase()
     const filtered = kw ? list.filter((s) => s.name.toLowerCase().includes(kw)) : list
     return { sessions: list, filteredSessions: filtered }
-  }, [agents, roster, searchText, roomProfiles, customAgentsList])
+  }, [agents, roster, searchText, roomProfiles, customAgentsList, isLive])
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? sessions[0]
 
@@ -882,7 +891,13 @@ export function ChatWorkspace({
               />
             )}
             <h2 className="text-sm font-semibold text-stone-800 truncate">{activeSession?.name}</h2>
-            <span className="hidden sm:inline text-[11px] px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200/70 shrink-0">
+            <span
+              className={`hidden sm:inline text-[11px] px-2 py-0.5 rounded-full border shrink-0 ${
+                isLive || activeSession?.id === 'note:self'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200/70'
+                  : 'bg-stone-100 text-stone-500 border-stone-200/80'
+              }`}
+            >
               {activeSession?.subtitle}
             </span>
           </div>
@@ -1018,9 +1033,19 @@ export function ChatWorkspace({
           </div>
         )}
 
-        {errorMsg && (
-          <div className="mx-6 mt-3 px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 shrink-0">
-            {errorMsg}
+        {(errorMsg || !connected) && (
+          <div className="mx-6 mt-3 px-4 py-2 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700 flex items-center justify-between gap-3 shrink-0">
+            <span className="min-w-0 break-words">
+              {errorMsg ||
+                `与本地后端${activePort ? `（端口 ${activePort}）` : ''}的实时连接已断开，正在自动重连...`}
+            </span>
+            <button
+              type="button"
+              onClick={() => (onRetryConnect ? onRetryConnect() : void onRefresh())}
+              className="px-2.5 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-medium hover:bg-rose-700 cursor-pointer shrink-0"
+            >
+              立即重试
+            </button>
           </div>
         )}
         {toast && (
@@ -1120,7 +1145,7 @@ export function ChatWorkspace({
         >
           {!state && !errorMsg ? (
             <div className="h-full flex items-center justify-center text-sm text-stone-400">
-              正在从 18960 拉取作战室历史消息...
+              正在从本地后端{activePort ? `（端口 ${activePort}）` : ''}拉取作战室历史消息...
             </div>
           ) : visibleMessages.length === 0 ? (
             <div className="h-full flex items-center justify-center text-sm text-stone-400">

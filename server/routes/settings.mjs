@@ -542,11 +542,14 @@ export function createSettingsRoutes(ctx) {
         return true;
       }
       const resRestart = await restartServer();
+      const activePort = typeof getPort === 'function' ? getPort() : port;
       sendJson(res, 200, {
         ok: true,
         restarting: true,
+        mode: resRestart?.mode || 'web',
+        bootId: resRestart?.bootId || null,
         alreadyRestarting: Boolean(resRestart?.alreadyRestarting),
-        message: '正在重启 18960 后端服务，约 2~3 秒后自动重连...',
+        message: `正在重启后端服务（端口 ${activePort}），请稍候...`,
       });
       return true;
     }
@@ -692,6 +695,11 @@ export function createSettingsRoutes(ctx) {
     }
 
     if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+      const humanAuth = typeof authenticateHumanControl === 'function' ? authenticateHumanControl(req, url) : { ok: true };
+      if (!humanAuth.ok) {
+        sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        return true;
+      }
       if (typeof isTrustedLocalRequest === 'function' && !isTrustedLocalRequest(req)) {
         sendJson(res, 403, {
           ok: false,
