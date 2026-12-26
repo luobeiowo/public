@@ -1,15 +1,15 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { DEFAULT_AGENT_PROFILES } from '../server/config/index.mjs';
 import { ensureDataFiles } from '../server/db.mjs';
 import { createWarroomServer } from '../server/web-bridge.mjs';
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return createFixtureDir(prefix);
 }
 
 function httpJson(url, { method = 'GET', headers = {}, body = undefined } = {}) {
@@ -153,7 +153,7 @@ test('0.1.8 Step 2A: cold-start on default db path does not write runners.json, 
     assert.deepEqual(st.json.kernel.adapterRoster, []);
   } finally {
     await srv.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    removeFixtureDir(dataDir);
   }
 });
 
@@ -243,8 +243,8 @@ test('0.1.8 Step 2B: 0.1.7 auto-generated untouched roster + inert runners.json 
     await srv017.close();
     if (srvReal1) await srvReal1.close();
     if (srvReal2) await srvReal2.close();
-    fs.rmSync(dir017, { recursive: true, force: true });
-    fs.rmSync(dirReal, { recursive: true, force: true });
+    removeFixtureDir(dir017);
+    removeFixtureDir(dirReal);
   }
 });
 
@@ -336,7 +336,7 @@ test('0.1.8 Step 3: isolated Demo environment freezes real agents, preserves ros
       };
     };
 
-    // Issue a temporary L1 grant on real member to verify Demo entry revokes it
+    // Issue a temporary L1 grant on real member to verify Demo preserves real grants untouched while Demo itself stays L0
     const grantRes = srv.grantManager.issueGrant({
       agentId: 'local_ollama',
       level: 'L1',
@@ -358,22 +358,25 @@ test('0.1.8 Step 3: isolated Demo environment freezes real agents, preserves ros
     const rollbackAdapterIds = stAfterRollback.json.kernel.adapterRoster.map((r) => r.agentId).sort();
     assert.deepEqual(rollbackAdapterIds, ['dafeiyu', 'local_ollama']);
 
-    // 2. Normal Demo entry freezes real agents, shows strictly 3/3 online, leaves roster.json untouched
+    // 2. Normal Demo entry freezes real agents, shows strictly 3/3 online, leaves roster.json & real L1 grant untouched
     shouldFailDemoMount = false;
     const enterRes = await httpJson(`${info.url}/api/onboarding/demo`, { method: 'POST', body: {} });
     assert.equal(enterRes.statusCode, 200);
     assert.equal(enterRes.json.demoMode, true);
+    assert.ok(enterRes.json.contextId, 'enterDemoMode must return contextId');
 
     // Disk roster.json must remain byte-for-byte identical!
     assert.equal(fs.readFileSync(path.join(realDir, 'roster.json'), 'utf8'), rawRosterBefore);
 
-    // Temporary grant on real member must be revoked
-    assert.equal(srv.grantManager.getAgentEffectiveLevel('local_ollama'), 'L0');
+    // Real L1 grant must remain preserved (Demo runs in isolated L0 runtime without revoking real grants)
+    assert.equal(srv.grantManager.getAgentEffectiveLevel('local_ollama'), 'L1');
 
     const stDemo = await httpJson(`${info.url}/api/state`);
     assert.equal(stDemo.json.onboarding.demoMode, true);
+    assert.deepEqual(stDemo.json.kernel.grants, []);
     assert.equal(stDemo.json.kernel.adapterRoster.length, 3);
     assert.equal(stDemo.json.kernel.adapterRoster.filter((r) => r.online).length, 3);
+    assert.ok(stDemo.json.kernel.adapterRoster.every((r) => r.level === 'L0'));
     assert.deepEqual(
       stDemo.json.kernel.adapterRoster.map((r) => r.agentId).sort(),
       ['coder', 'planner', 'reviewer']
@@ -384,10 +387,12 @@ test('0.1.8 Step 3: isolated Demo environment freezes real agents, preserves ros
     );
 
     // Autonomous & @real_member chat during Demo must NEVER invoke frozen real member
-    await httpJson(`${info.url}/api/post`, {
+    const demoPost = await httpJson(`${info.url}/api/post`, {
       method: 'POST',
+      headers: { 'X-Warroom-Context': enterRes.json.contextId },
       body: { sender: 'boss', topic: 'general', chatMode: 'autonomous', maxRounds: 1, content: '@local_ollama @planner 测试隔离', wait: true },
     });
+    assert.equal(demoPost.statusCode, 200);
     assert.equal(realMemberInvocations, 0, 'frozen real member must never be scheduled during Demo mode');
 
     // 3. Exit Demo -> unmounts 3 Demo members and losslessly restores real roster members
@@ -425,8 +430,8 @@ test('0.1.8 Step 3: isolated Demo environment freezes real agents, preserves ros
   } finally {
     await srv.close();
     await emptySrv.close();
-    fs.rmSync(realDir, { recursive: true, force: true });
-    fs.rmSync(emptyDir, { recursive: true, force: true });
+    removeFixtureDir(realDir);
+    removeFixtureDir(emptyDir);
   }
 });
 
@@ -577,6 +582,6 @@ test('0.1.8 Step 4: unified member availability evaluator distinguishes offline 
     assert.ok(Array.isArray(st5.json.agentDirectory) && st5.json.agentDirectory.length >= 3);
   } finally {
     await srv.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    removeFixtureDir(dataDir);
   }
 });

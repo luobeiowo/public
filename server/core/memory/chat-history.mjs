@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sharedWriteQueue, writeJsonAtomicSync } from '../io-lock.mjs';
+import { createKeyedWriteQueue, sharedWriteQueue, writeJsonAtomicSync } from '../io-lock.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -42,10 +42,15 @@ export function createChatHistoryService({
   filePath = DEFAULT_HISTORY_PATH,
   maxRollingMessages = 40,
   faultTtlMs = 10 * 60 * 1000,
+  inMemory = false,
 } = {}) {
+  const writeQueue = inMemory ? createKeyedWriteQueue() : sharedWriteQueue;
+  const lockKey = inMemory ? `mem:chat_history:${crypto.randomBytes(6).toString('hex')}` : filePath;
   let state;
   let hadStaleFaults = false;
-  if (fs.existsSync(filePath)) {
+  if (inMemory) {
+    state = createInitialHistory();
+  } else if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       state = parsed && typeof parsed === 'object' ? parsed : createInitialHistory();
@@ -63,8 +68,12 @@ export function createChatHistoryService({
   }
   if (!Array.isArray(state.channel_faults)) state.channel_faults = [];
 
-  const persist = () => writeJsonAtomic(filePath, state);
-  if (!fs.existsSync(filePath) || hadStaleFaults) persist();
+  const persist = () => {
+    if (!inMemory) {
+      writeJsonAtomic(filePath, state);
+    }
+  };
+  if (!inMemory && (!fs.existsSync(filePath) || hadStaleFaults)) persist();
 
   const appendMessage = ({ sender, content, intent = null, mode = 'autonomous', topic = 'general', replyTo = null }) => {
     const clean = String(content || '').trim();
@@ -270,8 +279,15 @@ export function createChatHistoryService({
     return false;
   };
 
+  const dispose = () => {
+    if (inMemory) {
+      state = createInitialHistory();
+    }
+  };
+
   return {
-    filePath,
+    filePath: inMemory ? ':memory:' : filePath,
+    inMemory: Boolean(inMemory),
     appendMessage,
     appendPassEvent,
     recordUnverifiedOutput,
@@ -281,6 +297,7 @@ export function createChatHistoryService({
     clearAgentFaults,
     getRollingWindow,
     foldOlderMessages,
-    withWriteLock: (fn) => sharedWriteQueue.enqueue(filePath, fn),
+    dispose,
+    withWriteLock: (fn) => writeQueue.enqueue(lockKey, fn),
   };
 }

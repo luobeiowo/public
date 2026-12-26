@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sharedWriteQueue, writeJsonAtomicSync } from '../io-lock.mjs';
+import { createKeyedWriteQueue, sharedWriteQueue, writeJsonAtomicSync } from '../io-lock.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -34,14 +34,24 @@ function backupCorruptFile(filePath) {
 /**
  * Strictly isolated per-agent private memory service.
  */
-export function createPrivateMemoryService({ rootDir = DEFAULT_PRIVATE_ROOT } = {}) {
-  fs.mkdirSync(rootDir, { recursive: true });
-  const realRoot = fs.realpathSync(rootDir);
-  const rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+export function createPrivateMemoryService({ rootDir = DEFAULT_PRIVATE_ROOT, inMemory = false } = {}) {
+  const writeQueue = inMemory ? createKeyedWriteQueue() : sharedWriteQueue;
+  const memLockPrefix = inMemory ? `mem:private:${crypto.randomBytes(6).toString('hex')}` : '';
+  const memStore = inMemory ? new Map() : null;
+  let realRoot = ':memory:';
+  let rootPrefix = '';
+  if (!inMemory) {
+    fs.mkdirSync(rootDir, { recursive: true });
+    realRoot = fs.realpathSync(rootDir);
+    rootPrefix = realRoot.endsWith(path.sep) ? realRoot : `${realRoot}${path.sep}`;
+  }
 
   const resolveAgentFile = (agentId) => {
     if (!validateAgentId(agentId)) {
       return { ok: false, errorCode: 'INVALID_AGENT_ID', error: `非法的 agent_id: ${agentId}` };
+    }
+    if (inMemory) {
+      return { ok: true, memFile: null };
     }
     const agentDir = path.join(realRoot, agentId);
     if (fs.existsSync(agentDir)) {
@@ -70,6 +80,20 @@ export function createPrivateMemoryService({ rootDir = DEFAULT_PRIVATE_ROOT } = 
   const loadAgentMemory = (agentId) => {
     const resolved = resolveAgentFile(agentId);
     if (!resolved.ok) return resolved;
+    if (inMemory) {
+      let existing = memStore.get(agentId);
+      if (!existing) {
+        existing = {
+          agent_id: agentId,
+          persona: '',
+          notes: [],
+          permission_snapshot: { level: 'L0', updated_at: nowIso() },
+          updated_at: nowIso(),
+        };
+        memStore.set(agentId, existing);
+      }
+      return { ok: true, memFile: null, data: existing };
+    }
     if (!fs.existsSync(resolved.memFile)) {
       const init = {
         agent_id: agentId,
@@ -142,7 +166,7 @@ export function createPrivateMemoryService({ rootDir = DEFAULT_PRIVATE_ROOT } = 
       loaded.data.notes = loaded.data.notes.slice(-MAX_NOTES);
     }
     loaded.data.updated_at = nowIso();
-    writeJsonAtomic(loaded.memFile, loaded.data);
+    if (!inMemory) writeJsonAtomic(loaded.memFile, loaded.data);
     return { ok: true, note: entry, totalNotes: loaded.data.notes.length };
   };
 
@@ -153,7 +177,7 @@ export function createPrivateMemoryService({ rootDir = DEFAULT_PRIVATE_ROOT } = 
     if (!loaded.ok) return loaded;
     loaded.data.persona = String(persona || '').trim().slice(0, 4000);
     loaded.data.updated_at = nowIso();
-    writeJsonAtomic(loaded.memFile, loaded.data);
+    if (!inMemory) writeJsonAtomic(loaded.memFile, loaded.data);
     return { ok: true, persona: loaded.data.persona };
   };
 
@@ -168,16 +192,28 @@ export function createPrivateMemoryService({ rootDir = DEFAULT_PRIVATE_ROOT } = 
       updated_at: nowIso(),
     };
     loaded.data.updated_at = nowIso();
-    writeJsonAtomic(loaded.memFile, loaded.data);
+    if (!inMemory) writeJsonAtomic(loaded.memFile, loaded.data);
     return { ok: true, permission_snapshot: loaded.data.permission_snapshot };
+  };
+
+  const dispose = () => {
+    if (inMemory) {
+      memStore.clear();
+    }
   };
 
   return {
     rootDir: realRoot,
+    inMemory: Boolean(inMemory),
     readPrivateMemory,
     appendPrivateNote,
     setPersona,
     updatePermissionSnapshot,
-    withWriteLock: (agentId, fn) => sharedWriteQueue.enqueue(path.join(realRoot, String(agentId || ''), 'memory.json'), fn),
+    dispose,
+    withWriteLock: (agentId, fn) =>
+      writeQueue.enqueue(
+        inMemory ? `${memLockPrefix}:${String(agentId || '')}` : path.join(realRoot, String(agentId || ''), 'memory.json'),
+        fn
+      ),
   };
 }

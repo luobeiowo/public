@@ -452,6 +452,23 @@ export class AntigravityAdapter extends BaseAgentAdapter {
     };
   }
 
+  hasPendingTasks() {
+    return this.inflightTasks.size > 0 || this.pendingQueue.length > 0;
+  }
+
+  unblockLongPollWaiters(payload = { ok: true, tasks: [], demoMode: true }) {
+    let count = 0;
+    for (const waiter of Array.from(this.longPollWaiters)) {
+      clearTimeout(waiter.timer);
+      try {
+        waiter.resolve(payload);
+      } catch {}
+      count += 1;
+    }
+    this.longPollWaiters.clear();
+    return count;
+  }
+
   dispose() {
     clearInterval(this.watchdogTimer);
     for (const waiter of Array.from(this.longPollWaiters)) {

@@ -56,7 +56,7 @@ async function compressSquareAvatarIfNeeded(file: File): Promise<{ dataBase64: s
   })
 }
 
-export async function uploadAvatarImage(file: File, targetId: string): Promise<string> {
+export async function uploadAvatarImage(file: File, targetId: string, contextId?: string): Promise<string> {
   const mime = String(file.type || '').toLowerCase()
   if (!ALLOWED_AVATAR_MIMES.has(mime)) {
     throw new Error('仅支持 PNG、JPG、WebP 或 GIF 格式的图片作为头像')
@@ -66,12 +66,16 @@ export async function uploadAvatarImage(file: File, targetId: string): Promise<s
   }
 
   const { dataBase64, mimeType } = await compressSquareAvatarIfNeeded(file)
-  const res = await apiPost<{ ok: boolean; avatarUrl: string }>('/api/avatar/upload', {
-    filename: file.name,
-    mimeType,
-    dataBase64,
-    targetId,
-  })
+  const res = await apiPost<{ ok: boolean; avatarUrl: string }>(
+    '/api/avatar/upload',
+    {
+      filename: file.name,
+      mimeType,
+      dataBase64,
+      targetId,
+    },
+    { contextId }
+  )
   if (!res.avatarUrl) {
     throw new Error('服务端未返回头像地址')
   }

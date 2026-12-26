@@ -12,7 +12,7 @@ import {
   FolderOpen,
   Zap,
 } from 'lucide-react'
-import { apiPost } from '../lib/api'
+import { apiPost, isContextChangedError } from '../lib/api'
 import { formatRemain, getAvatarColor, joinWorkspacePath, shortDirName } from '../lib/format'
 import { AvatarBadge } from './AvatarBadge'
 import { FolderBrowserModal } from './FolderBrowserModal'
@@ -28,6 +28,8 @@ interface AuthCenterPanelProps {
   emergencyStopped: boolean
   budget?: NonNullable<WarroomState['kernel']>['circuitBreaker']
   emergencyReason: string
+  contextId?: string
+  isDemo?: boolean
   onEmergencyStop: () => Promise<void>
   onRefresh: () => Promise<void>
 }
@@ -81,6 +83,8 @@ export function AuthCenterPanel({
   emergencyStopped,
   budget,
   emergencyReason,
+  contextId,
+  isDemo,
   onEmergencyStop,
   onRefresh,
 }: AuthCenterPanelProps) {
@@ -170,6 +174,7 @@ export function AuthCenterPanel({
       setNotice({ ok: false, text: '请至少勾选一个允许目录' })
       return
     }
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
@@ -180,7 +185,7 @@ export function AuthCenterPanel({
       const results = await Promise.allSettled(
         batchAgents.map(async (targetId) => {
           if (batchLevel === 'L0') {
-            await apiPost('/api/revoke', { agentId: targetId, notifyChat: false })
+            await apiPost('/api/revoke', { agentId: targetId, notifyChat: false }, { contextId: actionContextId })
             return { targetId, effectiveLevel: 'L0', adjusted: false }
           }
           const target = roster.find((r) => r.agentId === targetId)
@@ -199,18 +204,22 @@ export function AuthCenterPanel({
             effectiveLevel = 'L2'
           }
           if (effectiveLevel === 'L0') {
-            await apiPost('/api/revoke', { agentId: targetId, notifyChat: false })
+            await apiPost('/api/revoke', { agentId: targetId, notifyChat: false }, { contextId: actionContextId })
             return { targetId, effectiveLevel: 'L0', adjusted: true }
           }
-          await apiPost('/api/grant', {
-            agentId: targetId,
-            level: effectiveLevel,
-            executionMode: mode,
-            allowedPaths: resolvedAllowedPaths,
-            ttlMs: batchTtlMinutes * 60 * 1000,
-            autoWake: false,
-            notifyChat: false,
-          })
+          await apiPost(
+            '/api/grant',
+            {
+              agentId: targetId,
+              level: effectiveLevel,
+              executionMode: mode,
+              allowedPaths: resolvedAllowedPaths,
+              ttlMs: batchTtlMinutes * 60 * 1000,
+              autoWake: false,
+              notifyChat: false,
+            },
+            { contextId: actionContextId }
+          )
           return { targetId, effectiveLevel, adjusted: effectiveLevel !== batchLevel }
         })
       )
@@ -231,12 +240,16 @@ export function AuthCenterPanel({
           const wakeContent = wakeAll
             ? `🔑 已批量授予全员权限（${summaryTags}），@all 请继续推进当前任务。`
             : `🔑 已批量授予权限（${summaryTags}），${grantedOk.map((x) => `@${x.targetId}`).join(' ')} 请继续推进当前任务。`
-          await apiPost('/api/post', {
-            sender: 'boss',
-            topic: 'general',
-            chatMode: wakeAll ? 'autonomous' : 'mention',
-            content: wakeContent,
-          })
+          await apiPost(
+            '/api/post',
+            {
+              sender: 'boss',
+              topic: 'general',
+              chatMode: wakeAll ? 'autonomous' : 'mention',
+              content: wakeContent,
+            },
+            { contextId: actionContextId }
+          )
           wakeSucceeded = true
         } catch {
           wakeSucceeded = false
@@ -273,21 +286,26 @@ export function AuthCenterPanel({
       setNotice({ ok: false, text: '请至少勾选一个允许目录' })
       return
     }
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
       const resolvedAllowedPaths = selectedDirs.includes('.')
         ? [workspaceRoot]
         : selectedDirs.map((d) => joinWorkspacePath(workspaceRoot, d))
-      await apiPost('/api/grant', {
-        agentId,
-        level,
-        executionMode,
-        allowedPaths: resolvedAllowedPaths,
-        ttlMs: ttlMinutes * 60 * 1000,
-        autoWake,
-        notifyChat: true,
-      })
+      await apiPost(
+        '/api/grant',
+        {
+          agentId,
+          level,
+          executionMode,
+          allowedPaths: resolvedAllowedPaths,
+          ttlMs: ttlMinutes * 60 * 1000,
+          autoWake,
+          notifyChat: true,
+        },
+        { contextId: actionContextId }
+      )
       setNotice({ ok: true, text: `已向 @${agentId} 颁发 ${level} 权限票据` })
       await onRefresh()
     } catch (err) {
@@ -298,10 +316,11 @@ export function AuthCenterPanel({
   }
 
   async function handleRevoke(targetId: string) {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/revoke', { agentId: targetId, notifyChat: true })
+      await apiPost('/api/revoke', { agentId: targetId, notifyChat: true }, { contextId: actionContextId })
       setNotice({
         ok: true,
         text: targetId === 'all' ? '已收回全员权限，恢复 L0' : `已收回 @${targetId} 的权限`,
@@ -315,24 +334,31 @@ export function AuthCenterPanel({
   }
 
   async function handleResetBreaker() {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/circuit-breaker/reset', {})
-      setNotice({ ok: true, text: '已解除急停并复位熔断器，全员恢复正常响应' })
+      await apiPost('/api/circuit-breaker/reset', {}, { contextId: actionContextId })
+      setNotice({ ok: true, text: isDemo ? '已复位离线演示熔断状态' : '已解除急停并复位熔断器，全员恢复正常响应' })
       await onRefresh()
     } catch (err) {
-      setNotice({ ok: false, text: `复位失败：${String(err)}` })
+      if (isContextChangedError(err)) {
+        setNotice({ ok: false, text: '工作区模式已切换，已刷新状态。' })
+        await onRefresh()
+      } else {
+        setNotice({ ok: false, text: `复位失败：${String(err)}` })
+      }
     } finally {
       setBusy(false)
     }
   }
 
   async function handleSwitchWorkspacePath(nextPath: string) {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/settings', { workspaceRoot: nextPath })
+      await apiPost('/api/settings', { workspaceRoot: nextPath }, { contextId: actionContextId })
       setSelectedDirs(['.'])
       setNotice({ ok: true, text: `工作区已切换至：${nextPath}（已同步目录白名单）` })
       await onRefresh()
@@ -344,12 +370,14 @@ export function AuthCenterPanel({
   }
 
   async function handlePickWorkspaceQuick() {
+    const actionContextId = contextId
     setPickingFolder(true)
     setNotice(null)
     try {
       const res = await apiPost<{ ok: boolean; cancelled?: boolean; path?: string }>(
         '/api/workspace/pick',
-        { initialPath: workspaceRoot }
+        { initialPath: workspaceRoot },
+        { contextId: actionContextId }
       )
       if (!res.cancelled && res.path) {
         await handleSwitchWorkspacePath(res.path)
@@ -362,10 +390,11 @@ export function AuthCenterPanel({
   }
 
   async function handleApproval(approvalId: string, decision: 'approve' | 'reject') {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/approval/decide', { approvalId, decision, mode: 'once' })
+      await apiPost('/api/approval/decide', { approvalId, decision, mode: 'once' }, { contextId: actionContextId })
       setNotice({ ok: true, text: decision === 'approve' ? '已放行该审批请求' : '已驳回该审批请求' })
       await onRefresh()
     } catch (err) {
@@ -407,6 +436,14 @@ export function AuthCenterPanel({
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-5 max-w-5xl w-full mx-auto">
+        {isDemo && (
+          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs space-y-1">
+            <div className="font-semibold">离线演示安全隔离中 · 全员固定锁定 L0 纯文本沙箱</div>
+            <p className="text-emerald-800/90">
+              演示期间禁止发放/撤销正式权限或切换工作区目录，你原有的真实授权票据已安全保留（按原有效期自然生效）。仅支持演示轮次停止与熔断复位。
+            </p>
+          </div>
+        )}
         {budget?.task && budget.task.calls > 0 && (
           <div className="rounded-xl border border-stone-200 bg-white px-4 py-3 text-xs text-stone-600 space-y-1.5">
             <div className="flex flex-wrap gap-x-4 gap-y-1">

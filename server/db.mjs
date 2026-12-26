@@ -118,7 +118,7 @@ export function extractMentions(
       }
       return;
     }
-    if (validSet.has(clean) || AGENT_IDS.includes(clean)) {
+    if (validSet.has(clean) || clean === 'boss') {
       set.add(clean);
     }
   };
@@ -240,14 +240,24 @@ export function ensureDataFiles(dbPath = process.env.WARROOM_DB_PATH || DEFAULT_
 }
 
 /**
- * Open and initialize SQLite WAL database.
+ * Open and initialize SQLite database (WAL for disk files, pure in-memory when dbPath === ':memory:').
  */
-export function openWarroomDb(dbPath = process.env.WARROOM_DB_PATH || DEFAULT_DB_PATH) {
-  ensureDataFiles(dbPath);
+export function openWarroomDb(
+  dbPath = process.env.WARROOM_DB_PATH || DEFAULT_DB_PATH,
+  { initialAgents = KNOWN_AGENTS } = {}
+) {
+  const isMemoryDb = dbPath === ':memory:';
+  if (!isMemoryDb) {
+    ensureDataFiles(dbPath);
+  }
   const db = new DatabaseSync(dbPath);
+  if (!isMemoryDb) {
+    db.exec(`
+      PRAGMA journal_mode = WAL;
+      PRAGMA synchronous = NORMAL;
+    `);
+  }
   db.exec(`
-    PRAGMA journal_mode = WAL;
-    PRAGMA synchronous = NORMAL;
     PRAGMA busy_timeout = 10000;
     PRAGMA foreign_keys = ON;
 
@@ -319,7 +329,8 @@ export function openWarroomDb(dbPath = process.env.WARROOM_DB_PATH || DEFAULT_DB
   `);
 
   const ts = nowIso();
-  for (const agent of KNOWN_AGENTS) {
+  const seedAgents = Array.isArray(initialAgents) ? initialAgents : KNOWN_AGENTS;
+  for (const agent of seedAgents) {
     upsertAgent.run(agent.id, agent.display_name, agent.emoji, agent.role);
     initCursor.run(agent.id, ts);
   }

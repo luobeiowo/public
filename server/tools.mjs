@@ -233,9 +233,25 @@ function touchAgent(db, agentId) {
   return ts;
 }
 
-function insertMessage(db, { topic = 'general', sender, content, mentions = [], reply_to = null, model_id = null, meta = null }) {
+function insertMessage(
+  db,
+  {
+    topic = 'general',
+    sender,
+    content,
+    mentions = [],
+    reply_to = null,
+    model_id = null,
+    meta = null,
+    callableIds = undefined,
+    mentionAliases = undefined,
+  }
+) {
   const ts = nowIso();
-  const finalMentions = extractMentions(content, mentions, sender);
+  const mentionOpts = {};
+  if (Array.isArray(callableIds)) mentionOpts.callableIds = callableIds;
+  if (mentionAliases && typeof mentionAliases === 'object') mentionOpts.aliases = mentionAliases;
+  const finalMentions = extractMentions(content, mentions, sender, mentionOpts);
   const metaJson = meta ? JSON.stringify(meta) : null;
   const { seqId, id } = runWithSqliteBusyRetry(() => {
     const allocatedSeqId = allocateNextSeqId(db, 'messages');
@@ -1030,7 +1046,13 @@ function validateTaskAction(task, action, actor, human, force) {
   return `任务 #${task.id} 当前状态为 ${status}，${actor} 无法执行 ${action}，请检查任务阶段、负责人和互评人`;
 }
 
-export async function handleToolCall(db, defaultAgentId, toolName, args = {}, { authenticatedHuman = false } = {}) {
+export async function handleToolCall(
+  db,
+  defaultAgentId,
+  toolName,
+  args = {},
+  { authenticatedHuman = false, callableIds = undefined, mentionAliases = undefined } = {}
+) {
   const actor = String(args.as_agent || defaultAgentId || 'unknown').trim().toLowerCase();
 
   switch (toolName) {
@@ -1101,6 +1123,8 @@ export async function handleToolCall(db, defaultAgentId, toolName, args = {}, { 
         reply_to: args.reply_to ?? null,
         model_id: args.model_id ?? null,
         meta: args.meta ?? null,
+        callableIds: args.callableIds ?? callableIds,
+        mentionAliases: args.mentionAliases ?? mentionAliases,
       });
       return {
         ok: true,

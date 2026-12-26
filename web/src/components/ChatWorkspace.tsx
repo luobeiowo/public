@@ -14,7 +14,7 @@ import {
   Upload,
   ChevronLeft,
 } from 'lucide-react'
-import { apiGet, apiPost } from '../lib/api'
+import { apiGet, apiPost, isContextChangedError } from '../lib/api'
 import { formatSize, getAvatarColor } from '../lib/format'
 import { ChatSidebar, type SessionItem } from './ChatSidebar'
 import { ChatMessageItem } from './ChatMessageItem'
@@ -30,6 +30,8 @@ interface ChatWorkspaceProps {
   snapshotFresh?: boolean
   activePort?: number | null
   errorMsg: string | null
+  draftText?: string
+  onDraftChange?: (nextText: string) => void
   onRefresh: () => Promise<void>
   onRetryConnect?: () => void
 }
@@ -103,13 +105,33 @@ export function ChatWorkspace({
   snapshotFresh,
   activePort,
   errorMsg,
+  draftText,
+  onDraftChange,
   onRefresh,
   onRetryConnect,
 }: ChatWorkspaceProps) {
   const isLive = connected && (snapshotFresh ?? connected)
+  const contextId = state?.runtime?.contextId ?? ''
+  const isDemo = state?.runtime?.contextMode === 'demo' || Boolean(state?.onboarding?.demoMode)
   const [activeSessionId, setActiveSessionId] = useState('general')
   const [searchText, setSearchText] = useState('')
-  const [inputText, setInputText] = useState('')
+  const [localInputText, setLocalInputText] = useState('')
+  const inputText = draftText !== undefined ? draftText : localInputText
+  const setInputText = useCallback(
+    (next: string | ((prev: string) => string)) => {
+      const resolved = typeof next === 'function' ? next(inputText) : next
+      if (onDraftChange) onDraftChange(resolved)
+      else setLocalInputText(resolved)
+    },
+    [inputText, onDraftChange]
+  )
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const [selectedTaskId, setSelectedTaskId] = useState('default')
   const [chatMode, setChatMode] = useState<'autonomous' | 'mention' | 'cross-review'>('autonomous')
   const [replyToMsg, setReplyToMsg] = useState<RealMessage | null>(null)
@@ -381,6 +403,7 @@ export function ChatWorkspace({
       return
     }
     const targetTopic = activeSessionId
+    const reqContextId = contextId
     const oldest = visibleMessages[0]
     const beforeSeqId = oldest.seq_id || oldest.id
     if (!beforeSeqId) return
@@ -392,10 +415,12 @@ export function ChatWorkspace({
       scrollTop: el.scrollTop,
     }
     try {
+      const ctxQuery = reqContextId ? `&context_id=${encodeURIComponent(reqContextId)}` : ''
       const res = await apiGet<{ ok: boolean; messages: RealMessage[]; hasMore: boolean }>(
-        `/api/messages?topic=${encodeURIComponent(targetTopic)}&before_seq_id=${beforeSeqId}&limit=40`
+        `/api/messages?topic=${encodeURIComponent(targetTopic)}&before_seq_id=${beforeSeqId}&limit=40${ctxQuery}`,
+        { contextId: reqContextId }
       )
-      if (reqSeq !== loadOlderReqSeqRef.current || activeSessionIdRef.current !== targetTopic) {
+      if (!mountedRef.current || reqSeq !== loadOlderReqSeqRef.current || activeSessionIdRef.current !== targetTopic) {
         return
       }
       const fetched = res.messages ?? []
@@ -419,13 +444,18 @@ export function ChatWorkspace({
       }
       setHasMoreByTopic((prev) => ({ ...prev, [targetTopic]: Boolean(res.hasMore) }))
     } catch (err) {
-      if (reqSeq !== loadOlderReqSeqRef.current || activeSessionIdRef.current !== targetTopic) {
+      if (!mountedRef.current || reqSeq !== loadOlderReqSeqRef.current || activeSessionIdRef.current !== targetTopic) {
         return
       }
       loadOlderAnchorRef.current = null
-      showToast(false, `加载历史消息失败：${String(err)}`)
+      if (isContextChangedError(err)) {
+        showToast(false, '工作区模式已切换，已为你刷新最新消息')
+        void onRefresh()
+      } else {
+        showToast(false, `加载历史消息失败：${String(err)}`)
+      }
     } finally {
-      if (reqSeq === loadOlderReqSeqRef.current) {
+      if (mountedRef.current && reqSeq === loadOlderReqSeqRef.current) {
         setLoadingOlder(false)
       }
     }
@@ -511,11 +541,21 @@ export function ChatWorkspace({
   async function handleSend() {
     const raw = inputText.trim()
     if ((!raw && pendingAttachments.length === 0) || sending || uploading) return
+    // Capture action-moment contextId synchronously; require fresh snapshot before sending
+    const actionContextId = contextId
+    if (!actionContextId || snapshotFresh === false) {
+      showToast(false, '正在同步最新工作区快照，请稍候再发送')
+      void onRefresh()
+      return
+    }
 
-    const attachmentLines = pendingAttachments.map(
-      (att) => `📎 附件「${att.originalName}」(${formatSize(att.sizeBytes)}) -> ${att.relativePath}`
-    )
+    const attachmentLines = isDemo
+      ? []
+      : pendingAttachments.map(
+          (att) => `📎 附件「${att.originalName}」(${formatSize(att.sizeBytes)}) -> ${att.relativePath}`
+        )
     const content = [raw, ...attachmentLines].filter(Boolean).join('\n')
+    if (!content) return
 
     const isDm = activeSessionId.startsWith('dm:')
     setSending(true)
@@ -526,15 +566,19 @@ export function ChatWorkspace({
         executedCommand?: string
         reviewId?: string
         counts?: { context: number; new: number; total: number }
-      }>('/api/post', {
-        sender: 'boss',
-        topic: activeSessionId,
-        content,
-        chatMode: isDm ? 'mention' : chatMode,
-        reply_to: replyToMsg?.id ?? null,
-        defaultRoute: 'all',
-        taskId,
-      })
+      }>(
+        '/api/post',
+        {
+          sender: 'boss',
+          topic: activeSessionId,
+          content,
+          chatMode: isDm ? 'mention' : chatMode,
+          reply_to: replyToMsg?.id ?? null,
+          defaultRoute: 'all',
+          taskId: isDemo ? 'default' : taskId,
+        },
+        { contextId: actionContextId }
+      )
       setInputText('')
       setPendingAttachments([])
       setReplyToMsg(null)
@@ -547,15 +591,25 @@ export function ChatWorkspace({
       }
       if (!connected) void onRefresh()
     } catch (err) {
-      showToast(false, `发送失败：${String(err)}`)
+      if (isContextChangedError(err)) {
+        showToast(false, '工作区模式已切换，当前消息未发送（不会自动重放），已刷新状态')
+        void onRefresh()
+      } else {
+        showToast(false, `发送失败：${String(err)}`)
+      }
     } finally {
-      setSending(false)
+      if (mountedRef.current) setSending(false)
     }
   }
 
   const uploadFiles = useCallback(
     async (files: File[], source: '选择' | '粘贴' | '拖拽') => {
       if (files.length === 0) return
+      if (isDemo) {
+        showToast(false, '离线演示模式已禁用文件上传，退出演示后可正常上传附件')
+        return
+      }
+      const actionContextId = contextId
       const truncated = files.length > MAX_BATCH_FILES
       const batch = files.slice(0, MAX_BATCH_FILES)
       const fromClipboard = source === '粘贴'
@@ -584,11 +638,15 @@ export function ChatWorkspace({
               relativePath: string
               mimeType: string
               url: string
-            }>('/api/upload', {
-              filename,
-              mimeType: file.type || 'application/octet-stream',
-              dataBase64,
-            })
+            }>(
+              '/api/upload',
+              {
+                filename,
+                mimeType: file.type || 'application/octet-stream',
+                dataBase64,
+              },
+              { contextId: actionContextId }
+            )
             addPendingAttachment({
               id: data.id,
               originalName: data.originalName,
@@ -623,7 +681,7 @@ export function ChatWorkspace({
         setUploading(false)
       }
     },
-    [addPendingAttachment, onRefresh, showToast]
+    [addPendingAttachment, contextId, isDemo, onRefresh, showToast]
   )
 
   async function handleFileChange(e: React.ChangeEvent<HTMLInputElement>) {
@@ -714,8 +772,9 @@ export function ChatWorkspace({
   }
 
   async function handleRevokeUpload(uploadId: string, name: string) {
+    const actionContextId = contextId
     try {
-      await apiPost('/api/upload/revoke', { id: uploadId, mode: 'revoke' })
+      await apiPost('/api/upload/revoke', { id: uploadId, mode: 'revoke' }, { contextId: actionContextId })
       showToast(true, `已取消共享附件「${name}」`)
       await onRefresh()
     } catch (err) {
@@ -724,8 +783,9 @@ export function ChatWorkspace({
   }
 
   async function handleRestoreUpload(uploadId: string, name: string) {
+    const actionContextId = contextId
     try {
-      await apiPost('/api/upload/restore', { id: uploadId })
+      await apiPost('/api/upload/restore', { id: uploadId }, { contextId: actionContextId })
       showToast(true, `已恢复共享附件「${name}」`)
       await onRefresh()
     } catch (err) {
@@ -740,20 +800,27 @@ export function ChatWorkspace({
 
   const handlePinMessage = useCallback(
     async (msg: RealMessage) => {
+      const actionContextId = contextId
       try {
-        await apiPost('/api/blackboard/pin', { messageId: msg.id })
+        await apiPost('/api/blackboard/pin', { messageId: msg.id }, { contextId: actionContextId })
         showToast(true, `已把 #${msg.seq_id} 置顶到公共白板`)
         await onRefresh()
       } catch (err) {
-        showToast(false, `Pin 失败：${String(err)}`)
+        if (isContextChangedError(err)) {
+          showToast(false, '工作区模式已切换，Pin 未执行，已刷新状态')
+          void onRefresh()
+        } else {
+          showToast(false, `Pin 失败：${String(err)}`)
+        }
       }
     },
-    [onRefresh, showToast]
+    [contextId, onRefresh, showToast]
   )
 
   async function handleResolveUnverified(id: string, action: 'confirm' | 'discard') {
+    const actionContextId = contextId
     try {
-      await apiPost('/api/unverified/resolve', { id, action })
+      await apiPost('/api/unverified/resolve', { id, action }, { contextId: actionContextId })
       showToast(true, action === 'confirm' ? '已人工确认并释放该输出' : '已丢弃异常输出')
       await onRefresh()
     } catch (err) {
@@ -762,26 +829,32 @@ export function ChatWorkspace({
   }
 
   async function handleDismissFault(id: string) {
+    const actionContextId = contextId
     try {
-      await apiPost('/api/faults/dismiss', { id })
+      await apiPost('/api/faults/dismiss', { id }, { contextId: actionContextId })
     } catch (err) {
       showToast(false, `关闭提示失败：${String(err)}`)
     }
   }
 
   async function handleRetryFault(fault: ChannelFaultItem) {
+    const actionContextId = contextId
     try {
       const basePrompt = fault.retry_prompt?.trim() || '请继续回复刚才的讨论'
       const mentionPrefix = `@${fault.agent_id}`
       const content = basePrompt.includes(mentionPrefix) ? basePrompt : `${mentionPrefix} ${basePrompt}`
-      await apiPost('/api/post', {
-        sender: 'boss',
-        topic: fault.topic || activeSessionId,
-        taskId: fault.task_id || 'default',
-        chatMode: 'mention',
-        content,
-      })
-      await apiPost('/api/faults/dismiss', { id: fault.id })
+      await apiPost(
+        '/api/post',
+        {
+          sender: 'boss',
+          topic: fault.topic || activeSessionId,
+          taskId: isDemo ? 'default' : fault.task_id || 'default',
+          chatMode: 'mention',
+          content,
+        },
+        { contextId: actionContextId }
+      )
+      await apiPost('/api/faults/dismiss', { id: fault.id }, { contextId: actionContextId })
       showToast(true, `已重新点名 @${fault.agent_id} 重试`)
     } catch (err) {
       showToast(false, `重试失败：${String(err)}`)
@@ -789,13 +862,19 @@ export function ChatWorkspace({
   }
 
   async function handleExportSummary() {
+    if (isDemo) {
+      showToast(false, '离线演示模式已禁用导出整理，退出演示后可使用')
+      return
+    }
+    const actionContextId = contextId
     setExporting(true)
     try {
       const data = await apiPost<{ relativePath: string; usedFallback?: boolean; fallbackReason?: string }>(
         '/api/export-summary',
         {
           topic: activeSessionId,
-        }
+        },
+        { contextId: actionContextId }
       )
       showToast(
         true,
@@ -814,26 +893,40 @@ export function ChatWorkspace({
     target: EditProfileTarget,
     patch: { displayName: string; emoji: string; avatarUrl: string; reset?: boolean }
   ) {
+    if (isDemo) {
+      throw new Error('离线演示模式不可修改成员或群组资料')
+    }
+    const actionContextId = contextId
     if (target.kind === 'room') {
-      await apiPost('/api/settings', {
-        roomProfiles: {
-          [target.targetId]: patch.reset
-            ? { reset: true }
-            : { displayName: patch.displayName, emoji: patch.emoji, avatarUrl: patch.avatarUrl },
+      await apiPost(
+        '/api/settings',
+        {
+          roomProfiles: {
+            [target.targetId]: patch.reset
+              ? { reset: true }
+              : { displayName: patch.displayName, emoji: patch.emoji, avatarUrl: patch.avatarUrl },
+          },
         },
-      })
+        { contextId: actionContextId }
+      )
     } else if (target.kind === 'agent') {
-      await apiPost('/api/settings', {
-        agentProfiles: {
-          [target.targetId]: patch.reset
-            ? { reset: true }
-            : { displayName: patch.displayName, emoji: patch.emoji, avatarUrl: patch.avatarUrl },
+      await apiPost(
+        '/api/settings',
+        {
+          agentProfiles: {
+            [target.targetId]: patch.reset
+              ? { reset: true }
+              : { displayName: patch.displayName, emoji: patch.emoji, avatarUrl: patch.avatarUrl },
+          },
         },
-      })
+        { contextId: actionContextId }
+      )
     } else {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (actionContextId) headers['X-Warroom-Context'] = actionContextId
       const res = await fetch(`/api/agents/custom/${encodeURIComponent(target.targetId)}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           displayName: patch.displayName,
           emoji: patch.emoji,
@@ -882,8 +975,18 @@ export function ChatWorkspace({
         messagesByTopic={messagesByTopic}
         onSearchChange={setSearchText}
         onSelectSession={handleSelectSession}
-        onAddAgent={() => setAddAgentOpen(true)}
-        onEditSession={(session) =>
+        onAddAgent={() => {
+          if (isDemo) {
+            showToast(false, '离线演示模式不可新增成员，退出演示后可添加真实模型')
+            return
+          }
+          setAddAgentOpen(true)
+        }}
+        onEditSession={(session) => {
+          if (isDemo) {
+            showToast(false, '离线演示模式不可修改群组或成员资料')
+            return
+          }
           setEditingTarget({
             kind: session.kind,
             targetId: session.targetId,
@@ -892,7 +995,7 @@ export function ChatWorkspace({
             avatarUrl: session.avatarUrl || '',
             avatarClass: session.avatarClass,
           })
-        }
+        }}
         onClearSessionAvatar={(session) => void handleClearSessionAvatar(session)}
       />
 
@@ -944,9 +1047,10 @@ export function ChatWorkspace({
 
           <div className="flex items-center gap-1 md:gap-1.5 shrink-0">
             <button
-              title="查看与管理已上传附件"
+              title={isDemo ? '离线演示模式已禁用共享附件库' : '查看与管理已上传附件'}
+              disabled={isDemo}
               onClick={() => setUploadsOpen(!uploadsOpen)}
-              className={`px-2 md:px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition ${
+              className={`px-2 md:px-2.5 py-1.5 rounded-lg text-xs flex items-center gap-1.5 cursor-pointer transition disabled:opacity-40 disabled:cursor-not-allowed ${
                 uploadsOpen
                   ? 'bg-amber-100 text-amber-800'
                   : 'text-stone-600 hover:bg-stone-200/70'
@@ -958,10 +1062,10 @@ export function ChatWorkspace({
             </button>
 
             <button
-              title="导出当前会话整理到 output/ 目录"
-              disabled={exporting}
+              title={isDemo ? '离线演示模式已禁用导出整理' : '导出当前会话整理到 output/ 目录'}
+              disabled={exporting || isDemo}
               onClick={handleExportSummary}
-              className="px-2 md:px-2.5 py-1.5 rounded-lg text-xs text-stone-600 hover:bg-stone-200/70 flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              className="px-2 md:px-2.5 py-1.5 rounded-lg text-xs text-stone-600 hover:bg-stone-200/70 flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
             >
               <FileDown className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">{exporting ? '导出中...' : '导出整理'}</span>
@@ -1353,17 +1457,23 @@ export function ChatWorkspace({
                 }
               }}
               placeholder={
-                activeSessionId === 'general'
-                  ? `发送给主群（当前：${
-                      chatMode === 'autonomous'
-                        ? '自由接龙'
-                        : chatMode === 'mention'
-                          ? '精准点名'
-                          : '交叉互审'
-                    }，支持 /r 送审导出、/stop 等快捷指令）...`
-                  : activeSessionId === 'note:self'
-                    ? '记录私人备忘（仅保存本地数据库，不唤醒 AI）...'
-                    : `私聊 ${activeSession?.name}（免 @ 独立会话，不进入主群）...`
+                isDemo
+                  ? activeSessionId === 'general'
+                    ? '离线演示模式 · 试试 @planner / @coder / @reviewer 或直接发送体验自由接龙（退出后内容将丢弃）...'
+                    : activeSessionId === 'note:self'
+                      ? '离线演示临时备忘（退出后自动丢弃）...'
+                      : `离线演示私聊 ${activeSession?.name}（退出后自动丢弃）...`
+                  : activeSessionId === 'general'
+                    ? `发送给主群（当前：${
+                        chatMode === 'autonomous'
+                          ? '自由接龙'
+                          : chatMode === 'mention'
+                            ? '精准点名'
+                            : '交叉互审'
+                      }，支持 /r 送审导出、/stop 等快捷指令）...`
+                    : activeSessionId === 'note:self'
+                      ? '记录私人备忘（仅保存本地数据库，不唤醒 AI）...'
+                      : `私聊 ${activeSession?.name}（免 @ 独立会话，不进入主群）...`
               }
               className="flex-1 min-w-0 bg-transparent outline-none text-[16px] md:text-sm text-stone-800 placeholder:text-stone-400"
             />
@@ -1409,17 +1519,23 @@ export function ChatWorkspace({
               className="hidden"
             />
             <button
-              title={uploading ? '正在上传...' : '上传本地文件（支持多选、拖拽到发送栏、Ctrl+V 粘贴截图，最大 10MB）'}
-              disabled={uploading}
+              title={
+                isDemo
+                  ? '离线演示模式已禁用文件上传'
+                  : uploading
+                    ? '正在上传...'
+                    : '上传本地文件（支持多选、拖拽到发送栏、Ctrl+V 粘贴截图，最大 10MB）'
+              }
+              disabled={uploading || isDemo}
               onClick={() => fileInputRef.current?.click()}
-              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 disabled:opacity-40 cursor-pointer"
+              className="p-1.5 rounded-lg text-stone-400 hover:text-stone-700 hover:bg-stone-100 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >
               <Paperclip className="w-4 h-4" />
             </button>
 
             <button
-              title="发送"
-              disabled={sending || uploading}
+              title={snapshotFresh === false ? '正在同步工作区状态...' : '发送'}
+              disabled={sending || uploading || snapshotFresh === false || !contextId}
               onClick={handleSend}
               className="p-1.5 rounded-lg bg-stone-800 text-white hover:bg-stone-700 disabled:opacity-40 cursor-pointer"
             >

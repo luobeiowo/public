@@ -17,6 +17,8 @@ import type { RealAgent, TaskItem } from '../types/warroom'
 interface TaskBoardPanelProps {
   tasks: TaskItem[]
   agents: RealAgent[]
+  contextId?: string
+  isDemo?: boolean
   onRefresh: () => Promise<void>
 }
 
@@ -28,7 +30,7 @@ const STATUS_STYLE: Record<string, { label: string; cls: string }> = {
   done: { label: '已结案', cls: 'bg-emerald-100 text-emerald-800' },
 }
 
-export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps) {
+export function TaskBoardPanel({ tasks, agents, contextId, isDemo, onRefresh }: TaskBoardPanelProps) {
   const [filter, setFilter] = useState<'all' | 'active' | 'done'>('all')
   const [showCreate, setShowCreate] = useState(false)
 
@@ -61,22 +63,31 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
 
   async function handleCreateTask(e: React.FormEvent) {
     e.preventDefault()
+    if (isDemo) {
+      setNotice({ ok: false, text: '离线演示模式已禁用正式任务创建，退出演示后可正常管理任务' })
+      return
+    }
     if (!title.trim()) {
       setNotice({ ok: false, text: '任务标题不能为空' })
       return
     }
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      const data = await apiPost<{ task?: { id?: number } }>('/api/task/create', {
-        sender: 'boss',
-        title: title.trim(),
-        description: description.trim(),
-        assignee: assignee || undefined,
-        reviewer: reviewer || undefined,
-        priority,
-        autoDispatch,
-      })
+      const data = await apiPost<{ task?: { id?: number } }>(
+        '/api/task/create',
+        {
+          sender: 'boss',
+          title: title.trim(),
+          description: description.trim(),
+          assignee: assignee || undefined,
+          reviewer: reviewer || undefined,
+          priority,
+          autoDispatch,
+        },
+        { contextId: actionContextId }
+      )
       setTitle('')
       setDescription('')
       setAssignee('')
@@ -99,16 +110,22 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
     action: 'start' | 'submit_for_review' | 'approve' | 'request_changes' | 'complete',
     extra?: { review_comment?: string; force?: boolean }
   ) {
+    if (isDemo) return
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/task/update', {
-        sender: 'boss',
-        task_id: taskId,
-        action,
-        review_comment: extra?.review_comment,
-        force: extra?.force ?? false,
-      })
+      await apiPost(
+        '/api/task/update',
+        {
+          sender: 'boss',
+          task_id: taskId,
+          action,
+          review_comment: extra?.review_comment,
+          force: extra?.force ?? false,
+        },
+        { contextId: actionContextId }
+      )
       const labelMap = {
         start: '已开始',
         submit_for_review: '已提交互评',
@@ -177,8 +194,10 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
           </div>
 
           <button
+            disabled={Boolean(isDemo)}
+            title={isDemo ? '离线演示模式已禁用正式任务派发' : '新建任务'}
             onClick={() => setShowCreate(!showCreate)}
-            className="px-3 py-1.5 rounded-lg bg-stone-800 text-white text-xs font-medium hover:bg-stone-700 flex items-center gap-1.5 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg bg-stone-800 text-white text-xs font-medium hover:bg-stone-700 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1.5 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             <span>{showCreate ? '收起表单' : '新建任务'}</span>
@@ -187,6 +206,14 @@ export function TaskBoardPanel({ tasks, agents, onRefresh }: TaskBoardPanelProps
       </header>
 
       <div className="flex-1 overflow-y-auto p-4 md:p-6 space-y-4 max-w-5xl w-full mx-auto">
+        {isDemo && (
+          <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs space-y-1">
+            <div className="font-semibold">离线演示模式已隔离正式任务看板</div>
+            <p className="text-emerald-800/90">
+              真实工作区中的任务记录与产物已安全隐藏且不可修改。如需创建或流转真实任务，请先点击顶部「退出 Demo」恢复正式团队。
+            </p>
+          </div>
+        )}
         {notice && (
           <div
             className={`px-4 py-2.5 rounded-xl text-xs border ${

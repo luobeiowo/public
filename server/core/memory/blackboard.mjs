@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sharedWriteQueue, writeJsonAtomicSync } from '../io-lock.mjs';
+import { createKeyedWriteQueue, sharedWriteQueue, writeJsonAtomicSync } from '../io-lock.mjs';
 import { validateBoardPatch } from '../protocol.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,9 +48,17 @@ function createInitialBoard(initialGoal = '') {
 /**
  * Single-writer shared blackboard service with optimistic version locking and source isolation.
  */
-export function createBlackboardService({ filePath = DEFAULT_BLACKBOARD_PATH, initialGoal = '' } = {}) {
+export function createBlackboardService({
+  filePath = DEFAULT_BLACKBOARD_PATH,
+  initialGoal = '',
+  inMemory = false,
+} = {}) {
+  const writeQueue = inMemory ? createKeyedWriteQueue() : sharedWriteQueue;
+  const lockKey = inMemory ? `mem:blackboard:${makeId('q')}` : filePath;
   let state;
-  if (fs.existsSync(filePath)) {
+  if (inMemory) {
+    state = createInitialBoard(initialGoal);
+  } else if (fs.existsSync(filePath)) {
     try {
       const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
       state = parsed && typeof parsed === 'object' ? parsed : createInitialBoard(initialGoal);
@@ -67,7 +75,9 @@ export function createBlackboardService({ filePath = DEFAULT_BLACKBOARD_PATH, in
 
   const persist = () => {
     state.updated_at = nowIso();
-    writeJsonAtomic(filePath, state);
+    if (!inMemory) {
+      writeJsonAtomic(filePath, state);
+    }
   };
 
   const getSnapshot = () => structuredClone(state);
@@ -357,8 +367,15 @@ export function createBlackboardService({ filePath = DEFAULT_BLACKBOARD_PATH, in
     return { ok: true, removedId: pinId, version: state.version, blackboard: getSnapshot() };
   };
 
+  const dispose = () => {
+    if (inMemory) {
+      state = createInitialBoard('');
+    }
+  };
+
   return {
-    filePath,
+    filePath: inMemory ? ':memory:' : filePath,
+    inMemory: Boolean(inMemory),
     getSnapshot,
     getAgentView,
     applyAgentPatch,
@@ -370,6 +387,7 @@ export function createBlackboardService({ filePath = DEFAULT_BLACKBOARD_PATH, in
     resolveRisk,
     pinCard,
     unpinCard,
-    withWriteLock: (fn) => sharedWriteQueue.enqueue(filePath, fn),
+    dispose,
+    withWriteLock: (fn) => writeQueue.enqueue(lockKey, fn),
   };
 }

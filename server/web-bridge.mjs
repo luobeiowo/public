@@ -8,7 +8,7 @@ import { createAdapterRegistry } from './adapters/adapter-registry.mjs';
 import { createAntigravityAdapter } from './adapters/antigravity-adapter.mjs';
 import { createCodexAdapter, detectCodexBinary } from './adapters/codex-adapter.mjs';
 import { createDeepSeekAdapter } from './adapters/deepseek-adapter.mjs';
-import { createDemoAdapter, DEFAULT_DEMO_MEMBERS } from './adapters/demo-adapter.mjs';
+import { createDemoAdapter } from './adapters/demo-adapter.mjs';
 import { createFailoverAdapter } from './adapters/failover-adapter.mjs';
 import { createOpenAiCompatPlugin } from './adapters/plugins/openai-compat.mjs';
 import { listTaskArtifacts } from './agent-tools.mjs';
@@ -57,6 +57,7 @@ import { createOnboardingRoutes } from './routes/onboarding.mjs';
 import { createSettingsRoutes } from './routes/settings.mjs';
 import { createTasksRoutes } from './routes/tasks.mjs';
 import { createUploadsRoutes } from './routes/uploads.mjs';
+import { createDemoRuntime } from './services/demo-runtime.mjs';
 import { createEscapeHatchService } from './services/escape-hatch.mjs';
 import { exportReviewInbox, formatNonEmptyBlackboardSnapshot } from './services/review-export.mjs';
 import { createRosterService } from './services/roster-service.mjs';
@@ -420,6 +421,755 @@ function parseCookies(req) {
   return map;
 }
 
+const DEMO_WRITE_ALLOWLIST_PATHS = new Set([
+  '/api/post',
+  '/api/stop',
+  '/api/chat/stop',
+  '/api/command',
+  '/api/circuit-breaker/reset',
+  '/api/blackboard/decide',
+  '/api/blackboard/pin',
+  '/api/blackboard/unpin',
+  '/api/unverified/resolve',
+  '/api/faults/dismiss',
+]);
+
+async function dispatchDemoApiRequest({ req, res, url, demoRuntime, authenticateHumanControl }) {
+  if (!demoRuntime || demoRuntime.isDisposed()) {
+    sendJson(res, 409, {
+      ok: false,
+      errorCode: 'CONTEXT_CHANGED',
+      error: '离线演示会话已结束，请刷新状态后重试',
+    });
+    return true;
+  }
+
+  // Allowed Demo read endpoint: GET /api/messages
+  if (req.method === 'GET' && url.pathname === '/api/messages') {
+    const reqCtx = String(req.headers['x-warroom-context'] || url.searchParams.get('context_id') || '').trim();
+    if (reqCtx && reqCtx !== demoRuntime.contextId) {
+      sendJson(res, 409, {
+        ok: false,
+        errorCode: 'CONTEXT_CHANGED',
+        expectedContextId: demoRuntime.contextId,
+        contextMode: 'demo',
+        error: '工作区上下文已切换，请刷新后再加载消息',
+      });
+      return true;
+    }
+    const topicParam = url.searchParams.get('topic');
+    const topic = topicParam !== null && topicParam.trim() !== '' ? topicParam.trim() : null;
+    const beforeRaw = url.searchParams.get('before_seq_id');
+    const beforeSeqId = beforeRaw !== null && beforeRaw.trim() !== '' ? Number(beforeRaw) : null;
+    const limitRaw = Number(url.searchParams.get('limit')?.trim() || 40);
+    const result = demoRuntime.getMessages({ topic, beforeSeqId, limit: limitRaw });
+    sendJson(res, result.ok ? 200 : 409, result);
+    return true;
+  }
+
+  // Strict method + pathname allowlist: anything outside Demo write list is rejected fail-closed
+  if (req.method !== 'POST' || !DEMO_WRITE_ALLOWLIST_PATHS.has(url.pathname)) {
+    sendJson(res, 403, {
+      ok: false,
+      errorCode: 'DEMO_OPERATION_DISABLED',
+      error: '当前处于离线演示模式，该操作已禁用，避免影响正式工作区数据',
+    });
+    return true;
+  }
+
+  const humanAuth = authenticateHumanControl(req, url);
+  if (url.pathname !== '/api/post' && !humanAuth.ok) {
+    sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+    return true;
+  }
+
+  // Demo write endpoints MUST present the active Demo contextId
+  const reqCtx = String(req.headers['x-warroom-context'] || '').trim();
+  if (!reqCtx || reqCtx !== demoRuntime.contextId) {
+    sendJson(res, 409, {
+      ok: false,
+      errorCode: 'CONTEXT_CHANGED',
+      expectedContextId: demoRuntime.contextId,
+      contextMode: 'demo',
+      error: '当前工作区上下文已切换，请刷新页面后再试',
+    });
+    return true;
+  }
+
+  const body = await readJsonBody(req);
+
+  if (url.pathname === '/api/post') {
+    const out = await demoRuntime.handlePost({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+  if (url.pathname === '/api/stop' || url.pathname === '/api/chat/stop') {
+    const out = await demoRuntime.stopTurn({ actorId: humanAuth.actorId, reason: '/stop' });
+    sendJson(res, out.ok ? 200 : 409, out);
+    return true;
+  }
+  if (url.pathname === '/api/command') {
+    const out = await demoRuntime.handleCommand({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+  if (url.pathname === '/api/circuit-breaker/reset') {
+    const out = demoRuntime.resetCircuitBreaker();
+    sendJson(res, out.ok ? 200 : 409, out);
+    return true;
+  }
+  if (url.pathname === '/api/blackboard/decide') {
+    const out = demoRuntime.handleBlackboardDecide({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+  if (url.pathname === '/api/blackboard/pin') {
+    const out = demoRuntime.handleBlackboardPin({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+  if (url.pathname === '/api/blackboard/unpin') {
+    const out = demoRuntime.handleBlackboardUnpin({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+  if (url.pathname === '/api/unverified/resolve') {
+    const out = demoRuntime.handleUnverifiedResolve({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+  if (url.pathname === '/api/faults/dismiss') {
+    const out = demoRuntime.handleFaultsDismiss({ body, humanAuth });
+    sendJson(res, out.statusCode, out.payload);
+    return true;
+  }
+
+  sendJson(res, 403, {
+    ok: false,
+    errorCode: 'DEMO_OPERATION_DISABLED',
+    error: '当前处于离线演示模式，该操作已禁用',
+  });
+  return true;
+}
+
+/**
+ * Pure in-memory server branch for forced WARROOM_DEMO_MODE=1 / options.demoMode.
+ * Never opens, creates, locks, or migrates real warroom.db, roster.json, secrets.local.json, memory/, or audit files.
+ */
+function createForcedDemoWarroomServer({
+  options,
+  desktopMode,
+  mode,
+  port,
+  host,
+  bootId,
+  instanceToken,
+  dataDir,
+  webDistDir,
+  runtimeDir,
+}) {
+  let actualBoundPort = port > 0 ? port : 0;
+  let serverReady = false;
+  let isShuttingDown = false;
+  let isRestarting = false;
+  const desktopTickets = new Map();
+  const desktopSessions = new Map();
+  const sseClients = new Map();
+  const controlAuth = options.controlAuth || createControlAuth({ runtimeDir });
+
+  let demoRuntime = null;
+  const getRuntimeMeta = () => ({
+    service: SERVICE_NAME,
+    version: APP_VERSION,
+    mode,
+    port: actualBoundPort,
+    bootId,
+  });
+
+  function writeSseFrame(eventName, dataObj, { deltaOnlyFilter = null } = {}) {
+    if (sseClients.size === 0) return;
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify(dataObj)}\n\n`;
+    for (const [res, meta] of sseClients.entries()) {
+      if (deltaOnlyFilter !== null && Boolean(meta?.deltaOnly) !== deltaOnlyFilter) continue;
+      try {
+        res.write(payload);
+      } catch {
+        sseClients.delete(res);
+      }
+    }
+  }
+
+  const getFullState = () => {
+    if (!demoRuntime) {
+      return {
+        ok: true,
+        runtime: { ...getRuntimeMeta(), contextId: '', contextMode: 'demo', forcedDemo: true },
+        agents: [],
+        agentDirectory: [],
+        messages: [],
+        tasks: [],
+        uploads: [],
+        inflight: [],
+        queuedTargets: [],
+        runtimeRoster: {},
+        roster: { version: 1, members: [] },
+        settings: { demoReadOnly: true },
+        escapeHatch: { enabled: false, active: false, primary: 'demo', fallbackOrder: [], demoDisabled: true },
+        onboarding: {
+          needsSetup: false,
+          hasSecretsFile: false,
+          hasAnyApiKey: false,
+          hasRoster: true,
+          demoMode: true,
+          forcedDemo: true,
+          statusMode: 'ready',
+          hasUsableMember: false,
+          usableMemberIds: [],
+          configIssue: false,
+          missingConfigMembers: [],
+        },
+        kernel: { adapterRoster: [], grants: [], approvals: [], invocations: [], blackboard: null, chatHistory: null },
+      };
+    }
+    return demoRuntime.getFullState(getRuntimeMeta());
+  };
+
+  const broadcastState = () => writeSseFrame('state', getFullState());
+
+  const bootPromise = createDemoRuntime({
+    demoDelayMs: options.demoDelayMs ?? 180,
+    onBeforeMountDemoMember: options.onBeforeMountDemoMember || null,
+    isContextActive: (ctxId) => Boolean(demoRuntime && demoRuntime.contextId === ctxId),
+    onBroadcastEvent: (eventName, dataObj, ctxId) => {
+      if (!demoRuntime || demoRuntime.contextId !== ctxId) return;
+      writeSseFrame(eventName, { ...dataObj, contextId: ctxId });
+    },
+    onBroadcastState: (ctxId) => {
+      if (!demoRuntime || demoRuntime.contextId !== ctxId) return;
+      writeSseFrame('state', getFullState());
+    },
+    onBroadcastLegacyState: (ctxId) => {
+      if (!demoRuntime || demoRuntime.contextId !== ctxId) return;
+      writeSseFrame('state', getFullState(), { deltaOnlyFilter: false });
+    },
+    getRuntimeMeta,
+    forcedDemo: true,
+  }).then((rt) => {
+    demoRuntime = rt;
+    return rt;
+  });
+
+  function timingSafeStrEqual(a, b) {
+    if (typeof a !== 'string' || typeof b !== 'string' || !a || !b) return false;
+    const bufA = Buffer.from(a, 'utf8');
+    const bufB = Buffer.from(b, 'utf8');
+    return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+  }
+
+  function hasValidInstanceToken(req) {
+    const raw = req.headers['x-instance-token'];
+    if (raw === undefined || !instanceToken) return false;
+    return timingSafeStrEqual(String(Array.isArray(raw) ? raw[0] : raw).trim(), instanceToken);
+  }
+
+  function verifyDesktopHostAndOrigin(req) {
+    if (!isTrustedLocalRequest(req)) {
+      return { ok: false, statusCode: 403, errorCode: 'DESKTOP_LOOPBACK_REQUIRED', error: '桌面模式仅允许本机回环访问' };
+    }
+    const hostHeader = String(req.headers.host || '').trim().toLowerCase();
+    const expectedHost = actualBoundPort > 0 ? `127.0.0.1:${actualBoundPort}` : '';
+    const hostOk = expectedHost
+      ? hostHeader === expectedHost || hostHeader === `localhost:${actualBoundPort}`
+      : /^(127\.0\.0\.1|localhost)(:\d+)?$/i.test(hostHeader);
+    if (!hostOk) {
+      return { ok: false, statusCode: 403, errorCode: 'INVALID_HOST_HEADER', error: `桌面模式拒绝非法 Host: ${hostHeader}` };
+    }
+    if (req.headers.origin !== undefined) {
+      const originStr = String(req.headers.origin || '').trim();
+      let originOk = false;
+      try {
+        const parsed = new URL(originStr);
+        originOk =
+          parsed.protocol === 'http:' &&
+          (expectedHost
+            ? parsed.host.toLowerCase() === expectedHost || parsed.host.toLowerCase() === `localhost:${actualBoundPort}`
+            : parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost');
+      } catch {
+        originOk = false;
+      }
+      if (!originOk) {
+        return { ok: false, statusCode: 403, errorCode: 'ORIGIN_REJECTED', error: `桌面模式拒绝跨站 Origin: ${originStr}` };
+      }
+    }
+    return { ok: true };
+  }
+
+  function issueDesktopTicket(ttlMs = 30000) {
+    const now = Date.now();
+    for (const [tk, meta] of desktopTickets.entries()) {
+      if (meta.expiresAt <= now) desktopTickets.delete(tk);
+    }
+    const ticket = `dtk_${crypto.randomBytes(24).toString('hex')}`;
+    const expiresAt = now + ttlMs;
+    desktopTickets.set(ticket, { expiresAt });
+    return { ticket, expiresAt: new Date(expiresAt).toISOString() };
+  }
+
+  function consumeDesktopTicket(rawTicket) {
+    const ticket = String(rawTicket || '').trim();
+    if (!ticket) return null;
+    const rec = desktopTickets.get(ticket);
+    if (!rec) return null;
+    desktopTickets.delete(ticket);
+    if (Date.now() > rec.expiresAt) return null;
+    const sessionId = `dsess_${crypto.randomBytes(24).toString('hex')}`;
+    desktopSessions.set(sessionId, { createdAt: Date.now() });
+    return sessionId;
+  }
+
+  function hasValidDesktopSession(req) {
+    const cookies = parseCookies(req);
+    const sid = cookies.get('warroom_desktop_session');
+    return Boolean(sid && desktopSessions.has(sid));
+  }
+
+  function authenticateHumanControl(req) {
+    if (req.headers['x-warroom-session'] !== undefined) {
+      return { ok: false, errorCode: 'MCP_TOKEN_FORBIDDEN_ON_HUMAN_PLANE', error: 'MCP 会话请求禁止访问人类控制台接口' };
+    }
+    if (desktopMode) {
+      const hostCheck = verifyDesktopHostAndOrigin(req);
+      if (!hostCheck.ok) return hostCheck;
+      if (req.headers['x-instance-token'] !== undefined) {
+        if (hasValidInstanceToken(req)) {
+          return { ok: true, actorType: 'desktop_manager', actorId: 'tauri', authenticated: true };
+        }
+        return { ok: false, errorCode: 'INVALID_INSTANCE_TOKEN', error: '桌面管理凭据无效' };
+      }
+      if (!hasValidDesktopSession(req)) {
+        return { ok: false, errorCode: 'DESKTOP_SESSION_REQUIRED', error: '桌面会话未认证或已失效' };
+      }
+      const cookies = parseCookies(req);
+      const headerHuman = req.headers['x-human-token'];
+      if (headerHuman !== undefined) return controlAuth.authenticateHumanToken(String(headerHuman));
+      const cookieHuman = cookies.get('warroom_human_token');
+      if (cookieHuman) return controlAuth.authenticateHumanToken(String(cookieHuman));
+      return { ok: false, errorCode: 'HUMAN_AUTH_REQUIRED', error: '缺少桌面人类控制台认证' };
+    }
+    const originHeader = req.headers.origin;
+    if (originHeader !== undefined) {
+      const originStr = String(originHeader || '').trim();
+      const hostHeader = String(req.headers.host || '').trim();
+      let originAllowed = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/i.test(originStr);
+      if (!originAllowed && originStr && hostHeader) {
+        try {
+          originAllowed = new URL(originStr).host.toLowerCase() === hostHeader.toLowerCase();
+        } catch {
+          originAllowed = false;
+        }
+      }
+      if (!originAllowed) {
+        return { ok: false, errorCode: 'ORIGIN_REJECTED', error: `拒绝跨站 Origin 请求: ${originStr}` };
+      }
+    }
+    const cookies = parseCookies(req);
+    const headerHuman = req.headers['x-human-token'];
+    if (headerHuman !== undefined) return controlAuth.authenticateHumanToken(String(headerHuman));
+    const cookieHuman = cookies.get('warroom_human_token');
+    if (cookieHuman) {
+      const check = controlAuth.authenticateHumanToken(String(cookieHuman));
+      if (check.ok) return check;
+    }
+    if (isTrustedLocalRequest(req)) {
+      return { ok: true, actorType: 'human', actorId: 'boss', authenticated: true };
+    }
+    return { ok: false, errorCode: 'HUMAN_AUTH_REQUIRED', error: '缺少人类控制台认证' };
+  }
+
+  const serveHtmlFile = (req, res, filePath, trustedLocal) => {
+    if (trustedLocal) {
+      const sec = isHttpsRequest(req) ? '; Secure' : '';
+      res.setHeader(
+        'Set-Cookie',
+        `warroom_human_token=${controlAuth.getHumanToken()}; HttpOnly; Path=/; Max-Age=86400; SameSite=Strict${sec}`
+      );
+    }
+    res.writeHead(200, {
+      'Content-Type': 'text/html; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+    });
+    res.end(fs.readFileSync(filePath, 'utf8'));
+  };
+
+  let closePromise = null;
+  const close = () => {
+    if (closePromise) return closePromise;
+    serverReady = false;
+    closePromise = (async () => {
+      try {
+        await bootPromise.catch(() => null);
+      } catch {}
+      if (demoRuntime) {
+        try {
+          await demoRuntime.dispose({ waitMs: 1000 });
+        } catch {}
+        demoRuntime = null;
+      }
+      for (const res of sseClients.keys()) {
+        try {
+          res.end();
+        } catch {}
+      }
+      sseClients.clear();
+      desktopTickets.clear();
+      desktopSessions.clear();
+      try {
+        server.closeAllConnections?.();
+      } catch {}
+      await new Promise((resolve) => server.close(() => resolve()));
+    })();
+    return closePromise;
+  };
+
+  const restartServer = async () => {
+    if (isRestarting) return { ok: true, restarting: true, alreadyRestarting: true, mode, bootId };
+    isRestarting = true;
+    if (typeof options.restartHandler === 'function') {
+      await options.restartHandler({ host, port: actualBoundPort, mode, bootId });
+      return { ok: true, restarting: true, mode, bootId };
+    }
+    if (desktopMode) {
+      setTimeout(async () => {
+        try {
+          await close();
+        } catch {}
+        process.exit(RESTART_EXIT_CODE);
+      }, 120);
+      return { ok: true, restarting: true, mode: 'desktop', bootId };
+    }
+    return { ok: true, restarting: false, mode: 'web', bootId };
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const rawRequestPath = String(req.url || '/').split('?')[0];
+    const url = new URL(req.url || '/', `http://${req.headers.host || '127.0.0.1'}`);
+    try {
+      if (req.method === 'GET' && url.pathname === '/api/health') {
+        const trustedLocalProbe = isTrustedLocalRequest(req);
+        if (req.headers['x-instance-token'] !== undefined) {
+          if (!trustedLocalProbe || !hasValidInstanceToken(req)) {
+            return sendJson(res, 401, { ok: false, errorCode: 'INVALID_INSTANCE_TOKEN', error: '管理凭据无效' });
+          }
+          return sendJson(res, 200, {
+            ok: true,
+            ready: serverReady,
+            service: SERVICE_NAME,
+            version: APP_VERSION,
+            mode,
+            forcedDemo: true,
+            pid: process.pid,
+            port: actualBoundPort,
+            bootId,
+          });
+        }
+        const authedCaller = desktopMode ? trustedLocalProbe && hasValidDesktopSession(req) : trustedLocalProbe;
+        return sendJson(res, 200, {
+          ok: true,
+          ready: serverReady,
+          service: SERVICE_NAME,
+          version: APP_VERSION,
+          mode,
+          forcedDemo: true,
+          port: actualBoundPort,
+          bootId,
+          ...(authedCaller ? { pid: process.pid } : {}),
+        });
+      }
+
+      if (desktopMode && req.method === 'POST' && url.pathname === '/api/desktop/ticket') {
+        const hostCheck = verifyDesktopHostAndOrigin(req);
+        if (!hostCheck.ok) {
+          return sendJson(res, hostCheck.statusCode || 403, { ok: false, errorCode: hostCheck.errorCode, error: hostCheck.error });
+        }
+        if (!hasValidInstanceToken(req)) {
+          return sendJson(res, 401, { ok: false, errorCode: 'INVALID_INSTANCE_TOKEN', error: '需要桌面管理凭据' });
+        }
+        return sendJson(res, 200, { ok: true, ...issueDesktopTicket() });
+      }
+
+      if (url.pathname.startsWith('/api/adapter/')) {
+        return sendJson(res, 403, {
+          ok: false,
+          errorCode: 'DEMO_OPERATION_DISABLED',
+          error: '强制离线演示模式不接入本地 MCP 通道',
+        });
+      }
+
+      const trustedLocal = isTrustedLocalRequest(req);
+      if (desktopMode) {
+        const hostCheck = verifyDesktopHostAndOrigin(req);
+        if (!hostCheck.ok) {
+          return sendJson(res, hostCheck.statusCode || 403, { ok: false, errorCode: hostCheck.errorCode, error: hostCheck.error });
+        }
+        if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html') && url.searchParams.has('ticket')) {
+          const sid = consumeDesktopTicket(url.searchParams.get('ticket'));
+          if (!sid) {
+            res.writeHead(401, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' });
+            res.end('<!doctype html><meta charset="utf-8"><title>桌面会话无效</title><p>桌面访问票据无效或已过期。</p>');
+            return;
+          }
+          res.writeHead(302, {
+            Location: '/',
+            'Cache-Control': 'no-store',
+            'Set-Cookie': [
+              `warroom_desktop_session=${sid}; HttpOnly; Path=/; SameSite=Strict`,
+              `warroom_human_token=${controlAuth.getHumanToken()}; HttpOnly; Path=/; SameSite=Strict`,
+            ],
+          });
+          res.end();
+          return;
+        }
+        if (!hasValidDesktopSession(req) && !hasValidInstanceToken(req)) {
+          return sendJson(res, 401, { ok: false, errorCode: 'DESKTOP_SESSION_REQUIRED', error: '桌面会话未认证或已失效' });
+        }
+      } else if (!trustedLocal) {
+        return sendJson(res, 403, { ok: false, errorCode: 'REMOTE_DISABLED', error: '强制离线演示模式仅允许本机访问' });
+      }
+
+      if (req.method === 'GET' && (url.pathname === '/legacy' || url.pathname === '/legacy/')) {
+        return serveHtmlFile(req, res, DASHBOARD_HTML_PATH, trustedLocal);
+      }
+      if (req.method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+        const distIndex = path.join(webDistDir, 'index.html');
+        const targetHtml = fs.existsSync(distIndex) ? distIndex : DASHBOARD_HTML_PATH;
+        return serveHtmlFile(req, res, targetHtml, trustedLocal);
+      }
+      if (
+        (req.method === 'GET' || req.method === 'HEAD') &&
+        !url.pathname.startsWith('/api/') &&
+        url.pathname !== '/' &&
+        url.pathname !== '/index.html' &&
+        url.pathname !== '/legacy' &&
+        url.pathname !== '/legacy/'
+      ) {
+        if (hasRawTraversalPattern(rawRequestPath)) {
+          return sendJson(res, 403, { ok: false, errorCode: 'PATH_TRAVERSAL_BLOCKED', error: 'Forbidden path' });
+        }
+        const staticRes = resolveStaticDistFile(webDistDir, url.pathname);
+        if (staticRes.blocked) {
+          return sendJson(res, 403, { ok: false, errorCode: 'PATH_TRAVERSAL_BLOCKED', error: 'Forbidden path' });
+        }
+        if (staticRes.found) {
+          res.writeHead(200, {
+            'Content-Type': STATIC_MIME_TYPES[staticRes.ext] || 'application/octet-stream',
+            'Cache-Control': staticRes.ext === '.html' ? 'no-store' : 'no-cache',
+            'X-Content-Type-Options': 'nosniff',
+          });
+          if (req.method === 'HEAD') {
+            res.end();
+            return;
+          }
+          fs.createReadStream(staticRes.filePath).pipe(res);
+          return;
+        }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/stream') {
+        if (typeof req.setTimeout === 'function') req.setTimeout(0);
+        if (typeof res.setTimeout === 'function') res.setTimeout(0);
+        const deltaOnly = url.searchParams.get('mode') === 'delta';
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no',
+        });
+        sseClients.set(res, { deltaOnly, isRemote: false });
+        res.write(`event: state\ndata: ${JSON.stringify(getFullState())}\n\n`);
+        const keepaliveTimer = setInterval(() => {
+          try {
+            res.write(`event: ping\ndata: ${JSON.stringify({ ts: Date.now(), bootId })}\n\n`);
+          } catch {
+            clearInterval(keepaliveTimer);
+            sseClients.delete(res);
+          }
+        }, 15000);
+        if (typeof keepaliveTimer.unref === 'function') keepaliveTimer.unref();
+        req.on('close', () => {
+          clearInterval(keepaliveTimer);
+          sseClients.delete(res);
+        });
+        return;
+      }
+
+      if (req.method === 'GET' && url.pathname === '/api/state') {
+        return sendJson(res, 200, getFullState());
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/onboarding/demo') {
+        const humanAuth = authenticateHumanControl(req);
+        if (!humanAuth.ok) {
+          return sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        }
+        return sendJson(res, 200, {
+          ok: true,
+          demoMode: true,
+          forcedDemo: true,
+          alreadyActive: true,
+          contextId: demoRuntime?.contextId || null,
+          members: demoRuntime?.members || [],
+          onboarding: demoRuntime?.getOnboardingStatus() || null,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/onboarding/demo/exit') {
+        const humanAuth = authenticateHumanControl(req);
+        if (!humanAuth.ok) {
+          return sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        }
+        return sendJson(res, 409, {
+          ok: false,
+          errorCode: 'FORCED_DEMO_MODE',
+          error: '当前以强制离线演示模式 (WARROOM_DEMO_MODE=1) 启动，请取消该启动选项并重启工作室后返回正式环境。',
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/restart') {
+        const humanAuth = authenticateHumanControl(req);
+        if (!humanAuth.ok) {
+          return sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        }
+        const resRestart = await restartServer();
+        return sendJson(res, 200, {
+          ok: true,
+          restarting: Boolean(resRestart.restarting),
+          mode: resRestart.mode || mode,
+          bootId: resRestart.bootId || bootId,
+          message: '正在重启服务，请稍候...',
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+        const humanAuth = authenticateHumanControl(req);
+        if (!humanAuth.ok) {
+          return sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        }
+        if (!isTrustedLocalRequest(req)) {
+          return sendJson(res, 403, { ok: false, errorCode: 'LOCAL_ONLY_OPERATION', error: '仅允许本机关闭服务' });
+        }
+        if (isShuttingDown) {
+          return sendJson(res, 200, { ok: true, alreadyShuttingDown: true, message: 'Shutdown already in progress...' });
+        }
+        isShuttingDown = true;
+        sendJson(res, 200, { ok: true, message: 'Shutting down forced Demo bridge...' });
+        setTimeout(() => {
+          void close().then(() => {
+            if (options.exitOnShutdown) process.exit(0);
+          });
+        }, 120);
+        return;
+      }
+
+      if (url.pathname.startsWith('/api/')) {
+        await dispatchDemoApiRequest({
+          req,
+          res,
+          url,
+          demoRuntime,
+          authenticateHumanControl: (r) => authenticateHumanControl(r),
+        });
+        return;
+      }
+
+      return sendJson(res, 404, { ok: false, error: 'Not Found' });
+    } catch (err) {
+      const code = Number(err?.statusCode) || 500;
+      return sendJson(res, code, { ok: false, errorCode: err?.errorCode, error: err?.message || String(err) });
+    }
+  });
+  server.requestTimeout = 120000;
+  server.headersTimeout = 30000;
+
+  const start = async () => {
+    await bootPromise;
+    return new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(port, host, () => {
+        server.removeListener('error', reject);
+        const addr = server.address();
+        actualBoundPort = typeof addr === 'object' ? addr.port : port;
+        serverReady = true;
+        resolve({
+          host,
+          port: actualBoundPort,
+          url: `http://${host}:${actualBoundPort}`,
+          service: SERVICE_NAME,
+          version: APP_VERSION,
+          mode,
+          forcedDemo: true,
+          pid: process.pid,
+          bootId,
+          dataDir,
+        });
+      });
+    });
+  };
+
+  return {
+    server,
+    start,
+    close,
+    get db() {
+      return demoRuntime?.db || null;
+    },
+    dataDir,
+    bootId,
+    mode,
+    forcedDemo: true,
+    version: APP_VERSION,
+    issueDesktopTicket: desktopMode ? issueDesktopTicket : null,
+    configCenter: null,
+    controlAuth,
+    get auditLogger() {
+      return demoRuntime?.auditLogger || null;
+    },
+    get stateMachine() {
+      return demoRuntime?.stateMachine || null;
+    },
+    get circuitBreaker() {
+      return demoRuntime?.circuitBreaker || null;
+    },
+    get approvalGate() {
+      return demoRuntime?.approvalGate || null;
+    },
+    get grantManager() {
+      return demoRuntime?.grantManager || null;
+    },
+    fileProxy: null,
+    commandProxy: null,
+    get blackboard() {
+      return demoRuntime?.blackboard || null;
+    },
+    get chatHistory() {
+      return demoRuntime?.chatHistory || null;
+    },
+    get privateMemory() {
+      return demoRuntime?.privateMemory || null;
+    },
+    get registry() {
+      return demoRuntime?.registry || null;
+    },
+    get orchestrator() {
+      return demoRuntime?.orchestrator || null;
+    },
+    tunnelManager: null,
+    rosterService: null,
+    getFullState,
+    broadcastState,
+  };
+}
+
 /**
  * Create the unified Warroom HTTP/SSE + RoomOrchestrator server.
  */
@@ -429,6 +1179,7 @@ export function createWarroomServer(options = {}) {
   const port = options.port ?? 18960;
   const host = desktopMode ? '127.0.0.1' : options.host || '127.0.0.1';
   const bootId = options.bootId || `boot_${crypto.randomBytes(12).toString('hex')}`;
+  const forcedDemoMode = Boolean(options.demoMode || String(process.env.WARROOM_DEMO_MODE || '').trim() === '1');
 
   // Read management token once and immediately scrub from process.env so child processes never inherit it
   const envInstanceToken = String(process.env.WARROOM_INSTANCE_TOKEN || '').trim();
@@ -454,6 +1205,22 @@ export function createWarroomServer(options = {}) {
   const webDistDir = options.webDistDir || options.webNextDistDir || WEB_DIST_DIR;
   const runtimeDir = options.runtimeDir || path.join(dataDir, 'runtime');
   const memoryDir = options.memoryDir || (options.dataDir ? path.join(dataDir, 'memory') : path.join(storageRoot, 'memory'));
+
+  // Top-level split for forced WARROOM_DEMO_MODE=1 / options.demoMode BEFORE any real data directory lock or DB access
+  if (forcedDemoMode) {
+    return createForcedDemoWarroomServer({
+      options,
+      desktopMode,
+      mode,
+      port,
+      host,
+      bootId,
+      instanceToken,
+      dataDir,
+      webDistDir,
+      runtimeDir,
+    });
+  }
 
   const shouldLockDataDir = options.disableDataDirLock !== true && dbPath !== ':memory:';
   const dataDirLock = shouldLockDataDir
@@ -562,11 +1329,30 @@ export function createWarroomServer(options = {}) {
   let turnEpoch = 0;
   let activeTurnTaskId = 'default';
 
-  const demoSession = {
-    active: false,
-    members: [],
-    suspendedRegistryAdapters: null,
+  // Serialized REAL <-> DEMO switching state machine (never tears down real runtime)
+  let modePhase = 'REAL'; // 'REAL' | 'ENTERING' | 'DEMO' | 'EXITING' | 'DEGRADED_READONLY'
+  let activeDemoRuntime = null;
+  let realContextId = `real_${crypto.randomBytes(12).toString('hex')}`;
+  const rotateRealContextId = () => {
+    realContextId = `real_${crypto.randomBytes(12).toString('hex')}`;
+    return realContextId;
   };
+  const isDemoModeActive = () => modePhase === 'DEMO' && activeDemoRuntime !== null;
+  const getActiveContextId = () => (isDemoModeActive() ? activeDemoRuntime.contextId : realContextId);
+  const getRuntimeMeta = () => ({
+    service: SERVICE_NAME,
+    version: APP_VERSION,
+    mode,
+    port: actualBoundPort,
+    bootId,
+  });
+  let activeRealBusinessRequests = 0;
+  let activeRealTurnPromise = null;
+  const pendingRealHandoffs = new Set();
+  const pendingRealWrites = new Set();
+  let transitionPromise = null;
+  let transitionKind = null; // 'enter' | 'exit'
+  let isHostShuttingDown = false;
 
   const auditLogger =
     options.auditLogger ||
@@ -606,7 +1392,6 @@ export function createWarroomServer(options = {}) {
       selfPort: getSelfPort(),
     });
   }
-  const demoModeEnv = Boolean(options.demoMode || String(process.env.WARROOM_DEMO_MODE || '').trim() === '1');
   const checkCodexAvailable = () => {
     if (typeof options.isCodexAvailable === 'function') return Boolean(options.isCodexAvailable());
     if (typeof options.isCodexAvailable === 'boolean') return options.isCodexAvailable;
@@ -629,17 +1414,10 @@ export function createWarroomServer(options = {}) {
 
   let orchestratorRef = null;
   const memberAvailability = createMemberAvailabilityEvaluator({
-    getRosterMember: (id) => {
-      if (demoSession.active) {
-        return demoSession.members.find((m) => m.id === id) || null;
-      }
-      return rosterService.getMember(id);
-    },
-    getCustomAgent: (id) => {
-      if (demoSession.active) return null;
-      return (configCenter.loadCustomAgents() || []).find((c) => String(c?.id || '').toLowerCase() === id) || null;
-    },
-    getCustomAgents: () => (demoSession.active ? [] : configCenter.loadCustomAgents() || []),
+    getRosterMember: (id) => rosterService.getMember(id),
+    getCustomAgent: (id) =>
+      (configCenter.loadCustomAgents() || []).find((c) => String(c?.id || '').toLowerCase() === id) || null,
+    getCustomAgents: () => configCenter.loadCustomAgents() || [],
     getSecrets: () => configCenter.loadSecrets() || {},
     getCustomAgentApiKey: (id) => configCenter.getCustomAgentApiKey(id),
     isCodexAvailable: () => checkCodexAvailable(),
@@ -649,7 +1427,7 @@ export function createWarroomServer(options = {}) {
   });
 
   const isUntouched017AutoRosterState = (allMembers, hasAnyApiKey, customAgents) => {
-    if (Array.isArray(options.adapters) || demoModeEnv || demoSession.active) return false;
+    if (Array.isArray(options.adapters)) return false;
     if (hasAnyApiKey || (Array.isArray(customAgents) && customAgents.length > 0)) return false;
     if (!Array.isArray(allMembers) || allMembers.length !== 3) return false;
 
@@ -708,7 +1486,7 @@ export function createWarroomServer(options = {}) {
     return true;
   };
 
-  const getOnboardingStatus = () => {
+  const getRealOnboardingStatus = () => {
     const curSecrets = configCenter.loadSecrets() || {};
     const hasSecretsFile = Boolean(configCenter.secretsPath && fs.existsSync(configCenter.secretsPath));
     const customKeys =
@@ -722,14 +1500,13 @@ export function createWarroomServer(options = {}) {
       ...customKeys,
     ].some(isConfiguredApiKey);
     const customAgents = configCenter.loadCustomAgents() || [];
-    const allMembers = demoSession.active
-      ? demoSession.members
-      : rosterService.listMembers({ includeDisabled: true });
+    const allMembers = rosterService.listMembers({ includeDisabled: true });
     const enabledMembers = allMembers.filter((m) => m.enabled !== false);
     const rawHasRoster = allMembers.length > 0;
-    const demoMode = Boolean(demoSession.active || demoModeEnv || allMembers.some((m) => m.driver === 'demo'));
+    // Only actual isolated Demo runtime sets demoMode=true; manual driver='demo' members remain in real workspace
+    const demoMode = false;
     const untouched017 = isUntouched017AutoRosterState(allMembers, hasAnyApiKey, customAgents);
-    const hasRoster = demoSession.active ? true : Boolean(rawHasRoster && !untouched017);
+    const hasRoster = Boolean(rawHasRoster && !untouched017);
 
     const usableMemberIds = [];
     const missingConfigMembers = [];
@@ -755,9 +1532,9 @@ export function createWarroomServer(options = {}) {
     }
 
     const hasUsableMember = usableMemberIds.length > 0;
-    const needsSetup = Boolean(!demoMode && !hasRoster && !hasAnyApiKey && !isPullSessionActive('hakimi'));
+    const needsSetup = Boolean(!hasRoster && !hasAnyApiKey && !isPullSessionActive('hakimi'));
     const configIssue = Boolean(
-      !needsSetup && !demoMode && hasRoster && (missingConfigMembers.length > 0 || enabledMembers.length === 0)
+      !needsSetup && hasRoster && (missingConfigMembers.length > 0 || enabledMembers.length === 0)
     );
     const statusMode = needsSetup ? 'needs_setup' : configIssue ? 'config_issue' : 'ready';
     return {
@@ -766,6 +1543,7 @@ export function createWarroomServer(options = {}) {
       hasAnyApiKey,
       hasRoster,
       demoMode,
+      forcedDemo: false,
       statusMode,
       hasUsableMember,
       usableMemberIds,
@@ -773,9 +1551,15 @@ export function createWarroomServer(options = {}) {
       missingConfigMembers,
     };
   };
+  const getOnboardingStatus = () => {
+    if (isDemoModeActive()) {
+      return activeDemoRuntime.getOnboardingStatus();
+    }
+    return getRealOnboardingStatus();
+  };
   const getDynamicCallableIds = () => {
-    if (demoSession.active) {
-      return demoSession.members.map((m) => m.id);
+    if (isDemoModeActive()) {
+      return [...activeDemoRuntime.callableIds];
     }
     return Array.from(
       new Set([
@@ -1017,16 +1801,7 @@ export function createWarroomServer(options = {}) {
     fileProxy,
     memberAvailability,
     getUserProfile: () => configCenter.loadAgentProfiles().boss,
-    getMentionAliases: () =>
-      demoSession.active
-        ? Object.fromEntries(
-            demoSession.members.flatMap((m) => [
-              [m.id, m.id],
-              [m.displayName.toLowerCase(), m.id],
-              ...(m.aliases || []).map((al) => [String(al).toLowerCase(), m.id]),
-            ])
-          )
-        : rosterService.getMentionAliases(),
+    getMentionAliases: () => rosterService.getMentionAliases(),
   });
   orchestratorRef = orchestrator;
 
@@ -1047,14 +1822,8 @@ export function createWarroomServer(options = {}) {
     } catch {}
 
     if (agentCfg.enabled === false) {
-      if (!demoSession.active) {
-        registry.unregister(id);
-        orchestrator.unregisterAdapter(id);
-      }
-      return null;
-    }
-
-    if (demoSession.active) {
+      registry.unregister(id);
+      orchestrator.unregisterAdapter(id);
       return null;
     }
 
@@ -1106,14 +1875,8 @@ export function createWarroomServer(options = {}) {
     } catch {}
 
     if (member.enabled === false) {
-      if (!demoSession.active) {
-        registry.unregister(id);
-        orchestrator.unregisterAdapter(id);
-      }
-      return null;
-    }
-
-    if (demoSession.active) {
+      registry.unregister(id);
+      orchestrator.unregisterAdapter(id);
       return null;
     }
 
@@ -1272,7 +2035,7 @@ export function createWarroomServer(options = {}) {
   };
 
   const materializeLegacyMembersIfEmpty = (profilesOverride = null, secretsOverride = null) => {
-    if (Array.isArray(options.adapters) || demoSession.active) return false;
+    if (Array.isArray(options.adapters) || modePhase !== 'REAL') return false;
     if (rosterService.listMembers({ includeDisabled: true }).length > 0) return false;
     const profs = profilesOverride || configCenter.loadAgentProfiles();
     const secs = secretsOverride || configCenter.loadSecrets() || {};
@@ -1333,11 +2096,6 @@ export function createWarroomServer(options = {}) {
   };
 
   const syncActiveRuntimeAdapters = async () => {
-    if (demoSession.active) {
-      await orchestrator.refreshAdapterHealth();
-      return;
-    }
-
     if (Array.isArray(options.adapters)) {
       for (const customCfg of configCenter.loadCustomAgents()) {
         if (customCfg?.enabled !== false) {
@@ -1353,7 +2111,7 @@ export function createWarroomServer(options = {}) {
       return;
     }
 
-    const onboarding = getOnboardingStatus();
+    const onboarding = getRealOnboardingStatus();
     if (onboarding.needsSetup) {
       for (const ad of [...orchestrator.listAdapters()]) {
         orchestrator.unregisterAdapter(ad.agentId);
@@ -1402,154 +2160,222 @@ export function createWarroomServer(options = {}) {
     await orchestrator.refreshAdapterHealth();
   };
 
-  const enterDemoMode = async ({ actorId = 'boss' } = {}) => {
-    const prevOrchAdapters = [...orchestrator.listAdapters()];
-    const prevRegAdapters = [...registry.list()];
-    const prevDemoActive = demoSession.active;
-    const prevDemoMembers = [...demoSession.members];
-    const prevSuspended = demoSession.suspendedRegistryAdapters;
+  const checkRealBusy = () => {
+    const reasons = [];
+    if (activeRealBusinessRequests > 0) reasons.push('active_http_requests');
+    if (activeTurnController !== null || activeRealTurnPromise !== null || inflight.size > 0) {
+      reasons.push('active_orchestration_turn');
+    }
+    if (pendingRealHandoffs.size > 0) reasons.push('pending_task_handoff');
+    if (pendingRealWrites.size > 0) reasons.push('pending_db_write');
+    if (stateMachine.listInvocations({ activeOnly: true }).length > 0) reasons.push('active_invocations');
+    if (typeof grantManager.hasActiveProcesses === 'function' && grantManager.hasActiveProcesses()) {
+      reasons.push('active_managed_processes');
+    }
+    if (approvalGate.listCards().some((c) => c.status === 'pending')) {
+      reasons.push('pending_approval_cards');
+    }
+    for (const ad of registry.list()) {
+      if (typeof ad.hasPendingTasks === 'function' && ad.hasPendingTasks()) {
+        reasons.push(`mcp_pending:${ad.agentId}`);
+      }
+    }
+    return { busy: reasons.length > 0, reasons };
+  };
 
-    const builtEntries = [];
-    const mountedDemoIds = [];
+  const makeModeError = (statusCode, errorCode, message, extra = {}) => {
+    const err = new Error(message);
+    err.statusCode = statusCode;
+    err.errorCode = errorCode;
+    Object.assign(err, extra);
+    return err;
+  };
 
-    try {
-      for (let index = 0; index < DEFAULT_DEMO_MEMBERS.length; index++) {
-        const tpl = DEFAULT_DEMO_MEMBERS[index];
-        const member = {
-          id: String(tpl.id).trim().toLowerCase(),
-          displayName: tpl.displayName || tpl.id,
-          emoji: tpl.emoji || '🤖',
-          role: tpl.role || '离线演示成员',
-          persona: tpl.persona || '',
-          aliases: Array.isArray(tpl.aliases) ? [...tpl.aliases] : [],
-          driver: 'demo',
-          model: tpl.model || 'demo-offline-v1',
-          maxGrantLevel: 'L0',
-          enabled: true,
-          autoJoinAutonomous: tpl.autoJoinAutonomous !== false,
-          autoReadInWorkMode: false,
-          avatarUrl: '',
-        };
-        const adapter = createDemoAdapter({
-          agentId: member.id,
-          displayName: `${member.emoji} ${member.displayName}`.trim(),
-          role: member.role,
-          persona: member.persona,
-          model: member.model,
-          aliases: member.aliases,
-          autoJoinAutonomous: member.autoJoinAutonomous,
-          delayMs: options.demoDelayMs ?? 180,
+  const broadcastTransitionState = () => {
+    writeSseFrame('state', getFullState());
+  };
+
+  const enterDemoMode = async () => {
+    if (transitionPromise) {
+      if (transitionKind === 'enter') {
+        return transitionPromise;
+      }
+      await transitionPromise.catch(() => null);
+    }
+
+    if (modePhase === 'DEGRADED_READONLY') {
+      throw makeModeError(
+        503,
+        'DEMO_CLEANUP_DEGRADED',
+        '上次演示退出清理未确认完成，工作室处于只读保护状态，请先重启服务。'
+      );
+    }
+
+    if (isDemoModeActive()) {
+      return {
+        ok: true,
+        demoMode: true,
+        forcedDemo: false,
+        alreadyActive: true,
+        contextId: activeDemoRuntime.contextId,
+        members: activeDemoRuntime.members,
+        onboarding: activeDemoRuntime.getOnboardingStatus(),
+      };
+    }
+
+    transitionKind = 'enter';
+    const run = (async () => {
+      // 1. Freeze new real business requests before busy inspection
+      modePhase = 'ENTERING';
+
+      // 2. Check for active real turns, managed processes, MCP inflight tasks, handoffs, or pending writes
+      const busyCheck = checkRealBusy();
+      if (busyCheck.busy) {
+        modePhase = 'REAL';
+        throw makeModeError(
+          409,
+          'REAL_BUSY',
+          '真实工作区当前有正在执行的任务、受管进程或写回操作，请等待完成后再进入离线演示。',
+          { reasons: busyCheck.reasons }
+        );
+      }
+
+      // 3. Construct isolated pure in-memory DemoRuntime without touching real runtime/grants/adapters
+      let candidate = null;
+      try {
+        candidate = await createDemoRuntime({
+          demoDelayMs: options.demoDelayMs ?? 180,
+          onBeforeMountDemoMember: options.onBeforeMountDemoMember || null,
+          isContextActive: (ctxId) =>
+            modePhase === 'DEMO' && activeDemoRuntime !== null && activeDemoRuntime.contextId === ctxId,
+          onBroadcastEvent: (eventName, dataObj, ctxId) => {
+            if (modePhase !== 'DEMO' || !activeDemoRuntime || activeDemoRuntime.contextId !== ctxId) return;
+            writeSseFrame(eventName, { ...dataObj, contextId: ctxId });
+          },
+          onBroadcastState: (ctxId) => {
+            if (modePhase !== 'DEMO' || !activeDemoRuntime || activeDemoRuntime.contextId !== ctxId) return;
+            writeSseFrame('state', getFullState());
+          },
+          onBroadcastLegacyState: (ctxId) => {
+            if (modePhase !== 'DEMO' || !activeDemoRuntime || activeDemoRuntime.contextId !== ctxId) return;
+            writeSseFrame('state', getFullState(), { deltaOnlyFilter: false });
+          },
+          getRuntimeMeta,
+          forcedDemo: false,
         });
-        adapter.capabilities = Object.freeze({
-          ...(adapter.capabilities || {}),
-          maxGrantLevel: 'L0',
-        });
-        builtEntries.push({ index, member, adapter });
+      } catch (err) {
+        modePhase = 'REAL';
+        throw err;
       }
 
-      activeTurnController?.abort();
-
-      for (const ad of prevOrchAdapters) {
-        orchestrator.unregisterAdapter(ad.agentId);
-      }
-      for (const ad of prevRegAdapters) {
-        registry.unregister(ad.agentId);
-      }
-
-      for (const entry of builtEntries) {
-        if (typeof options.onBeforeMountDemoMember === 'function') {
-          await options.onBeforeMountDemoMember({
-            index: entry.index,
-            member: entry.member,
-            adapter: entry.adapter,
-          });
+      // 4. Atomically switch active context to Demo and unblock idle real MCP long-pollers
+      activeDemoRuntime = candidate;
+      modePhase = 'DEMO';
+      for (const ad of registry.list()) {
+        if (typeof ad.unblockLongPollWaiters === 'function') {
+          try {
+            ad.unblockLongPollWaiters({ ok: true, tasks: [], demoMode: true });
+          } catch {}
         }
-        registry.register(entry.adapter);
-        orchestrator.registerAdapter(entry.adapter);
-        mountedDemoIds.push(entry.member.id);
       }
+      broadcastTransitionState();
 
-      await grantManager.revokeAll({
-        reason: 'enter_demo_mode',
-        actorType: 'human',
-        actorId,
-      });
+      return {
+        ok: true,
+        demoMode: true,
+        forcedDemo: false,
+        alreadyActive: false,
+        contextId: activeDemoRuntime.contextId,
+        members: activeDemoRuntime.members,
+        onboarding: activeDemoRuntime.getOnboardingStatus(),
+      };
+    })();
 
-      demoSession.active = true;
-      demoSession.members = builtEntries.map((e) => e.member);
-      demoSession.suspendedRegistryAdapters = prevDemoActive
-        ? prevSuspended
-        : prevRegAdapters.filter((a) => a?.adapterType !== 'demo');
-
-      await orchestrator.refreshAdapterHealth();
-      return { ok: true, members: demoSession.members };
-    } catch (err) {
-      for (const id of mountedDemoIds) {
-        orchestrator.unregisterAdapter(id);
-        registry.unregister(id);
+    transitionPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (transitionPromise === run) {
+        transitionPromise = null;
+        transitionKind = null;
       }
-      for (const ad of [...orchestrator.listAdapters()]) {
-        orchestrator.unregisterAdapter(ad.agentId);
-      }
-      for (const ad of [...registry.list()]) {
-        registry.unregister(ad.agentId);
-      }
-      for (const ad of prevRegAdapters) {
-        registry.register(ad);
-      }
-      for (const ad of prevOrchAdapters) {
-        orchestrator.registerAdapter(ad);
-      }
-      demoSession.active = prevDemoActive;
-      demoSession.members = prevDemoMembers;
-      demoSession.suspendedRegistryAdapters = prevSuspended;
-      await orchestrator.refreshAdapterHealth();
-      throw err;
     }
   };
 
   const exitDemoMode = async () => {
-    activeTurnController?.abort();
-    for (const m of demoSession.members) {
-      orchestrator.unregisterAdapter(m.id);
-      registry.unregister(m.id);
-    }
-    for (const ad of [...orchestrator.listAdapters()]) {
-      if (ad?.adapterType === 'demo') {
-        orchestrator.unregisterAdapter(ad.agentId);
-        registry.unregister(ad.agentId);
+    if (transitionPromise) {
+      if (transitionKind === 'exit') {
+        return transitionPromise;
       }
+      await transitionPromise.catch(() => null);
     }
-    const suspended = Array.isArray(demoSession.suspendedRegistryAdapters)
-      ? demoSession.suspendedRegistryAdapters
-      : [];
-    demoSession.active = false;
-    demoSession.members = [];
-    demoSession.suspendedRegistryAdapters = null;
 
-    for (const ad of suspended) {
-      if (ad && !registry.get(ad.agentId)) {
-        registry.register(ad);
-      }
+    if (modePhase === 'REAL' && !activeDemoRuntime) {
+      return {
+        ok: true,
+        demoMode: false,
+        alreadyReal: true,
+        contextId: realContextId,
+        restoredMemberIds: orchestrator.listAdapters().map((a) => a.agentId),
+        onboarding: getRealOnboardingStatus(),
+      };
     }
-    if (Array.isArray(options.adapters)) {
-      for (const ad of suspended) {
-        if (ad && !orchestrator.getAdapter(ad.agentId)) {
-          orchestrator.registerAdapter(ad);
+
+    transitionKind = 'exit';
+    const run = (async () => {
+      modePhase = 'EXITING';
+      const dying = activeDemoRuntime;
+      activeDemoRuntime = null;
+
+      let drained = true;
+      if (dying) {
+        dying.stopAccepting();
+        try {
+          const disposeRes = await dying.dispose({ waitMs: 1500 });
+          drained = Boolean(disposeRes?.drained !== false);
+        } catch {
+          drained = false;
         }
       }
+
+      if (!drained) {
+        modePhase = 'DEGRADED_READONLY';
+        broadcastTransitionState();
+        throw makeModeError(
+          503,
+          'DEMO_CLEANUP_DEGRADED',
+          '离线演示后台任务未能及时收敛，工作室已切换至只读保护状态，请重试退出或重启服务。'
+        );
+      }
+
+      rotateRealContextId();
+      modePhase = 'REAL';
+      await orchestrator.refreshAdapterHealth();
+      broadcastTransitionState();
+      const restoredMemberIds = orchestrator.listAdapters().map((a) => a.agentId);
+      return {
+        ok: true,
+        demoMode: false,
+        alreadyReal: false,
+        contextId: realContextId,
+        restoredMemberIds,
+        onboarding: getRealOnboardingStatus(),
+      };
+    })();
+
+    transitionPromise = run;
+    try {
+      return await run;
+    } finally {
+      if (transitionPromise === run) {
+        transitionPromise = null;
+        transitionKind = null;
+      }
     }
-    await syncActiveRuntimeAdapters();
-    const restoredMemberIds = orchestrator.listAdapters().map((a) => a.agentId);
-    return { ok: true, restoredMemberIds };
   };
 
   const bootSyncPromise = (async () => {
-    if (demoModeEnv) {
-      await enterDemoMode({ actorId: 'system' });
-    } else {
-      await syncActiveRuntimeAdapters();
-    }
+    await syncActiveRuntimeAdapters();
   })();
 
   function tokenMatches(candidate) {
@@ -1748,6 +2574,10 @@ export function createWarroomServer(options = {}) {
   }
 
   function getFullState() {
+    if (isDemoModeActive()) {
+      return activeDemoRuntime.getFullState(getRuntimeMeta());
+    }
+
     const allDbAgents = db.prepare('SELECT * FROM agents ORDER BY id ASC').all().filter((a) => a.id !== 'gemini');
     const dbAgentById = new Map(allDbAgents.map((a) => [a.id, a]));
     const bossRow = dbAgentById.get('boss') || {
@@ -1758,22 +2588,10 @@ export function createWarroomServer(options = {}) {
       avatar_url: null,
       last_seen_at: null,
     };
-    const onboarding = getOnboardingStatus();
+    const onboarding = getRealOnboardingStatus();
 
     let agents;
-    if (demoSession.active) {
-      agents = [
-        bossRow,
-        ...demoSession.members.map((m) => ({
-          id: m.id,
-          display_name: m.displayName || m.id,
-          emoji: m.emoji || '🤖',
-          role: m.role || '离线演示成员',
-          avatar_url: null,
-          last_seen_at: null,
-        })),
-      ];
-    } else if (onboarding.needsSetup && !Array.isArray(options.adapters)) {
+    if (onboarding.needsSetup && !Array.isArray(options.adapters)) {
       agents = [bossRow];
     } else if (onboarding.needsSetup && Array.isArray(options.adapters) && orchestrator.listAdapters().length === 0) {
       agents = [bossRow];
@@ -1837,11 +2655,11 @@ export function createWarroomServer(options = {}) {
     return {
       ok: true,
       runtime: {
-        service: SERVICE_NAME,
-        version: APP_VERSION,
-        mode,
-        port: actualBoundPort,
-        bootId,
+        ...getRuntimeMeta(),
+        contextId: realContextId,
+        contextMode: 'real',
+        forcedDemo: false,
+        ...(modePhase === 'DEGRADED_READONLY' ? { degradedReadOnly: true } : {}),
       },
       agents,
       agentDirectory: allDbAgents,
@@ -1882,14 +2700,17 @@ export function createWarroomServer(options = {}) {
   }
 
   function broadcastEvent(eventName, dataObj) {
-    writeSseFrame(eventName, dataObj);
+    if (modePhase !== 'REAL') return;
+    writeSseFrame(eventName, { ...dataObj, contextId: realContextId });
   }
 
   function broadcastLegacyState() {
+    if (modePhase !== 'REAL') return;
     writeSseFrame('state', getFullState(), { deltaOnlyFilter: false });
   }
 
   function broadcastState() {
+    if (modePhase !== 'REAL') return;
     writeSseFrame('state', getFullState());
   }
 
@@ -2045,7 +2866,7 @@ export function createWarroomServer(options = {}) {
           if (summaryLine) displayContent = `${displayContent}\n\n${summaryLine}`;
         }
       }
-      handleToolCall(db, turnResult.agentId, 'warroom_post', {
+      const writePromise = handleToolCall(db, turnResult.agentId, 'warroom_post', {
         as_agent: turnResult.agentId,
         topic: turnResult.message.topic || 'general',
         content: displayContent,
@@ -2063,6 +2884,8 @@ export function createWarroomServer(options = {}) {
           }
         })
         .catch(error => reportOrchestrationFailure(error, { action: 'publish', topic: turnResult.message.topic, epoch }));
+      pendingRealWrites.add(writePromise);
+      writePromise.finally(() => pendingRealWrites.delete(writePromise));
     }
   }
 
@@ -2157,9 +2980,10 @@ export function createWarroomServer(options = {}) {
       }
     };
 
-    return runAsync()
+    const trackedTurn = runAsync()
       .catch(error => reportOrchestrationFailure(error, { action: chatMode, taskId, topic, epoch }))
       .finally(() => {
+        if (activeRealTurnPromise === trackedTurn) activeRealTurnPromise = null;
         if (!isCurrent()) return;
         activeTurnController = null;
         clearBossProgress();
@@ -2175,6 +2999,8 @@ export function createWarroomServer(options = {}) {
         notice: isCurrent() ? lastConvergenceNotice : null,
         reviewVerdict: isCurrent() ? reviewVerdict : 'cancelled',
       }));
+    activeRealTurnPromise = trackedTurn;
+    return trackedTurn;
   };
 
   const triggerTaskStageHandoff = async ({ actor, taskId, action, taskUpdateRes, wait = false } = {}) => {
@@ -2207,6 +3033,8 @@ export function createWarroomServer(options = {}) {
       targetAgent: target,
       body: { taskId: String(taskId) },
     });
+    pendingRealHandoffs.add(p);
+    p.finally(() => pendingRealHandoffs.delete(p));
     if (wait) await p;
     else void p;
     return { triggered: true, target };
@@ -2249,6 +3077,19 @@ export function createWarroomServer(options = {}) {
     if (closePromise) return closePromise;
     serverReady = false;
     closePromise = (async () => {
+      if (transitionPromise) {
+        await Promise.race([
+          transitionPromise.catch(() => null),
+          new Promise((r) => setTimeout(r, 800)),
+        ]);
+      }
+      if (activeDemoRuntime) {
+        const dyingDemo = activeDemoRuntime;
+        activeDemoRuntime = null;
+        try {
+          await dyingDemo.dispose({ waitMs: 1000 });
+        } catch {}
+      }
       activeTurnController?.abort();
       await tunnelManager.dispose();
       try {
@@ -2391,14 +3232,16 @@ export function createWarroomServer(options = {}) {
     enterDemoMode,
     exitDemoMode,
     getOnboardingStatus,
+    getActiveContextId,
+    isDemoMode: () => modePhase !== 'REAL',
     onPullSessionChanged: async () => {
-      if (!demoSession.active) {
+      if (modePhase === 'REAL') {
         await syncActiveRuntimeAdapters();
       }
     },
     onSettingsUpdated: async (updated) => {
       materializeLegacyMembersIfEmpty(updated?.agentProfiles, updated?.secrets);
-      if (!demoSession.active) {
+      if (modePhase === 'REAL') {
         await syncActiveRuntimeAdapters();
       }
     },
@@ -2414,7 +3257,7 @@ export function createWarroomServer(options = {}) {
     restartServer,
     exitOnShutdown: Boolean(options.exitOnShutdown),
     ensureDafeiyuAdapter: (secrets) => {
-      if (demoSession.active) return false;
+      if (modePhase !== 'REAL') return false;
       if (!isConfiguredApiKey(secrets?.deepseekApiKey) || registry.get('dafeiyu')) return false;
       const profs = configCenter.loadAgentProfiles();
       const adapter = createDeepSeekAdapter({
@@ -2444,9 +3287,9 @@ export function createWarroomServer(options = {}) {
   };
 
   const adapterRoutes = createAdapterRoutes(routeCtx);
+  const onboardingRoutes = createOnboardingRoutes(routeCtx);
   const featureRoutes = [
     createEscapeHatchRoutes(routeCtx),
-    createOnboardingRoutes(routeCtx),
     createSettingsRoutes(routeCtx),
     createAgentsRoutes(routeCtx),
     createAuthRoutes(routeCtx),
@@ -2734,9 +3577,107 @@ export function createWarroomServer(options = {}) {
         return sendJson(res, 200, getFullState());
       }
 
-      // 5. Modular Business Route Dispatch
-      for (const routeHandler of featureRoutes) {
-        if (await routeHandler(req, res, url)) return;
+      // 4.5 Onboarding Demo enter/exit & Host lifecycle routes (available in both Real and Demo)
+      if (await onboardingRoutes(req, res, url)) return;
+
+      if (req.method === 'POST' && url.pathname === '/api/restart') {
+        const humanAuth = authenticateHumanControl(req, url);
+        if (!humanAuth.ok) {
+          return sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        }
+        const resRestart = await restartServer();
+        return sendJson(res, 200, {
+          ok: true,
+          restarting: true,
+          mode: resRestart?.mode || 'web',
+          bootId: resRestart?.bootId || null,
+          alreadyRestarting: Boolean(resRestart?.alreadyRestarting),
+          message: `正在重启后端服务（端口 ${actualBoundPort}），请稍候...`,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/shutdown') {
+        const humanAuth = authenticateHumanControl(req, url);
+        if (!humanAuth.ok) {
+          return sendJson(res, 403, { ok: false, errorCode: humanAuth.errorCode, error: humanAuth.error });
+        }
+        if (!isTrustedLocalRequest(req)) {
+          return sendJson(res, 403, {
+            ok: false,
+            errorCode: 'LOCAL_ONLY_OPERATION',
+            error: '仅允许在电脑本机关闭后端服务',
+          });
+        }
+        if (isHostShuttingDown) {
+          return sendJson(res, 200, { ok: true, alreadyShuttingDown: true, message: 'Shutdown already in progress...' });
+        }
+        isHostShuttingDown = true;
+        sendJson(res, 200, { ok: true, message: 'Shutting down Warroom bridge...' });
+        setTimeout(() => {
+          void close().then(() => {
+            if (options.exitOnShutdown) process.exit(0);
+          });
+        }, 120);
+        return;
+      }
+
+      // 4.6 Mode Gate: enforce switching lock, degraded read-only protection, or strict Demo allowlist
+      if (modePhase === 'ENTERING' || modePhase === 'EXITING') {
+        return sendJson(res, 409, {
+          ok: false,
+          errorCode: 'MODE_TRANSITION_IN_PROGRESS',
+          error: '正在切换离线演示模式，请稍后重试',
+        });
+      }
+
+      if (modePhase === 'DEGRADED_READONLY') {
+        if (req.method !== 'GET' && req.method !== 'HEAD') {
+          return sendJson(res, 503, {
+            ok: false,
+            errorCode: 'DEMO_CLEANUP_DEGRADED',
+            error: '离线演示清理未确认完成，工作室已进入只读保护状态，请重试退出或重启服务',
+          });
+        }
+      }
+
+      if (modePhase === 'DEMO') {
+        await dispatchDemoApiRequest({
+          req,
+          res,
+          url,
+          demoRuntime: activeDemoRuntime,
+          authenticateHumanControl,
+        });
+        return;
+      }
+
+      // 4.7 Real Mode Context Guard: reject stale X-Warroom-Context / context_id from previous modes
+      if (
+        url.pathname.startsWith('/api/') &&
+        ((req.method !== 'GET' && req.method !== 'HEAD') || url.pathname === '/api/messages')
+      ) {
+        const reqCtx = String(
+          req.headers['x-warroom-context'] || (url.pathname === '/api/messages' ? url.searchParams.get('context_id') || '' : '')
+        ).trim();
+        if (reqCtx && reqCtx !== realContextId) {
+          return sendJson(res, 409, {
+            ok: false,
+            errorCode: 'CONTEXT_CHANGED',
+            expectedContextId: realContextId,
+            contextMode: 'real',
+            error: '当前工作区上下文已切换，请刷新状态后重新操作',
+          });
+        }
+      }
+
+      // 5. Modular Business Route Dispatch (Real Mode)
+      activeRealBusinessRequests += 1;
+      try {
+        for (const routeHandler of featureRoutes) {
+          if (await routeHandler(req, res, url)) return;
+        }
+      } finally {
+        activeRealBusinessRequests = Math.max(0, activeRealBusinessRequests - 1);
       }
 
       return sendJson(res, 404, { ok: false, error: 'Not Found' });

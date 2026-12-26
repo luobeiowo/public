@@ -25,6 +25,7 @@ export function createAdapterRoutes(ctx) {
     getTurnEpoch,
     triggerTaskStageHandoff,
     onPullSessionChanged,
+    isDemoMode = () => false,
   } = ctx;
 
   return async function handleAdapterRoute(req, res, url) {
@@ -54,12 +55,14 @@ export function createAdapterRoutes(ctx) {
         return true;
       }
       pullAdapter.registerSession(opened);
-      if (typeof onPullSessionChanged === 'function') {
-        await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: true });
+      if (!isDemoMode()) {
+        if (typeof onPullSessionChanged === 'function') {
+          await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: true });
+        }
+        await orchestrator.refreshAdapterHealth();
+        broadcastState();
       }
-      await orchestrator.refreshAdapterHealth();
-      broadcastState();
-      sendJson(res, 200, opened);
+      sendJson(res, 200, { ...opened, ...(isDemoMode() ? { demoMode: true } : {}) });
       return true;
     }
 
@@ -78,34 +81,64 @@ export function createAdapterRoutes(ctx) {
 
     if (req.method === 'POST' && url.pathname === '/api/adapter/session/close') {
       const closed = await pullAdapter.handleSessionDisconnect(auth.session.sessionId, 'client_closed');
-      if (typeof onPullSessionChanged === 'function') {
-        await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: false });
+      if (!isDemoMode()) {
+        if (typeof onPullSessionChanged === 'function') {
+          await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: false });
+        }
+        await orchestrator.refreshAdapterHealth();
+        broadcastState();
       }
-      await orchestrator.refreshAdapterHealth();
-      broadcastState();
       sendJson(res, 200, closed);
       return true;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/adapter/session/handoff') {
       const closed = await pullAdapter.handleSessionDisconnect(auth.session.sessionId, 'watcher_handoff');
-      if (typeof onPullSessionChanged === 'function') {
-        await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: false });
+      if (!isDemoMode()) {
+        if (typeof onPullSessionChanged === 'function') {
+          await onPullSessionChanged({ agentId: pullAdapter.agentId, connected: false });
+        }
+        await orchestrator.refreshAdapterHealth();
+        broadcastState();
       }
-      await orchestrator.refreshAdapterHealth();
-      broadcastState();
       sendJson(res, 200, closed);
       return true;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/adapter/heartbeat') {
+      if (isDemoMode()) {
+        pullAdapter.touchSession?.(auth.session.sessionId);
+        sendJson(res, 200, {
+          ok: true,
+          agentId: auth.session.agentId,
+          sessionId: auth.session.sessionId,
+          activeInvocationIds: [],
+          cancelledInvocationIds: [],
+          demoMode: true,
+        });
+        return true;
+      }
       sendJson(res, 200, pullAdapter.handleHeartbeat({ session: auth.session }));
       return true;
     }
 
     if (req.method === 'POST' && url.pathname === '/api/adapter/poll') {
+      if (isDemoMode()) {
+        pullAdapter.touchSession?.(auth.session.sessionId);
+        sendJson(res, 200, { ok: true, tasks: [], demoMode: true });
+        return true;
+      }
       const body = await readJsonBody(req);
       sendJson(res, 200, await pullAdapter.handlePoll({ session: auth.session, waitMs: body.wait_ms || 0 }));
+      return true;
+    }
+
+    if (isDemoMode()) {
+      sendJson(res, 403, {
+        ok: false,
+        errorCode: 'DEMO_OPERATION_DISABLED',
+        error: '当前处于离线演示模式，已暂停真实 MCP 任务读写、状态读取与提交流程',
+      });
       return true;
     }
 

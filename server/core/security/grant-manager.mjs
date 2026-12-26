@@ -705,6 +705,9 @@ export function createGrantManager({
     return res;
   };
 
+  const hasActiveProcesses = () => activeProcesses.size > 0;
+  const getActiveProcessCount = () => activeProcesses.size;
+
   return {
     configPath,
     getWorkspaceRoot: resolveWorkspaceRoot,
@@ -715,6 +718,8 @@ export function createGrantManager({
     validateGrant,
     registerActiveProcess,
     unregisterActiveProcess,
+    hasActiveProcesses,
+    getActiveProcessCount,
     revokeGrant,
     revokeAgent,
     revokeNonTaskGrants,

@@ -165,6 +165,10 @@ export interface WarroomState {
     mode: 'desktop' | 'web'
     port: number
     bootId: string
+    contextId?: string
+    contextMode?: 'real' | 'demo'
+    forcedDemo?: boolean
+    degradedReadOnly?: boolean
   }
   kernel?: {
     blackboard?: BlackboardSnapshot
@@ -363,6 +367,7 @@ export interface OnboardingState {
   hasAnyApiKey: boolean
   hasRoster: boolean
   demoMode: boolean
+  forcedDemo?: boolean
   statusMode?: 'ready' | 'needs_setup' | 'config_issue'
   hasUsableMember?: boolean
   usableMemberIds?: string[]

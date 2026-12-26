@@ -1,8 +1,8 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { createAdapterRegistry } from '../server/adapters/adapter-registry.mjs';
 import { createDemoAdapter } from '../server/adapters/demo-adapter.mjs';
@@ -14,7 +14,7 @@ import { createWarroomServer } from '../server/web-bridge.mjs';
 import { initConfig } from '../scripts/init-config.mjs';
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return createFixtureDir(prefix);
 }
 
 function httpJson(url, { method = 'GET', headers = {}, body = undefined } = {}) {
@@ -147,7 +147,7 @@ test('DemoAdapter stays offline, locks maxGrantLevel to L0, emits valid <room_me
     assert.ok(agentMsgs.length >= 1);
     assert.ok(agentMsgs.every((m) => String(m.content || '').includes('[Demo 离线演示]')));
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -176,7 +176,7 @@ test('initConfig initializes templates idempotently in isolated directory withou
     assert.equal(second.results.find((r) => r.target === 'data/roster.json')?.status, 'created');
     assert.equal(fs.readFileSync(path.join(root, 'data', 'secrets.local.json'), 'utf8'), customMarker);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -211,6 +211,7 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
       hasAnyApiKey: false,
       hasRoster: false,
       demoMode: false,
+      forcedDemo: false,
       statusMode: 'needs_setup',
       hasUsableMember: false,
       usableMemberIds: [],
@@ -244,6 +245,7 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     });
     assert.equal(enabled.statusCode, 200);
     assert.equal(enabled.json.demoMode, true);
+    assert.ok(typeof enabled.json.contextId === 'string' && enabled.json.contextId.startsWith('demo_'));
     assert.equal(enabled.json.members.length, 3);
     assert.ok(enabled.json.members.every((m) => m.driver === 'demo' && m.maxGrantLevel === 'L0'));
     assert.equal(enabled.json.onboarding.needsSetup, false);
@@ -298,9 +300,9 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     await emptySrv.close();
     await configuredSrv.close();
     await configuredNoCodexSrv.close();
-    fs.rmSync(emptyRoot, { recursive: true, force: true });
-    fs.rmSync(configuredRoot, { recursive: true, force: true });
-    fs.rmSync(configuredNoCodexRoot, { recursive: true, force: true });
+    removeFixtureDir(emptyRoot);
+    removeFixtureDir(configuredRoot);
+    removeFixtureDir(configuredNoCodexRoot);
   }
 });
 
@@ -337,7 +339,7 @@ test('fresh empty dataDir without adapters option keeps roster empty and allows 
     assert.equal(demo.json.onboarding.hasUsableMember, true);
   } finally {
     await srv.close();
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    removeFixtureDir(dataDir);
   }
 });
 
@@ -452,7 +454,7 @@ test('onboarding distinguishes keyless local members (ready) from remote members
   } finally {
     await localSrv.close();
     await mixedSrv.close();
-    fs.rmSync(localRoot, { recursive: true, force: true });
-    fs.rmSync(mixedRoot, { recursive: true, force: true });
+    removeFixtureDir(localRoot);
+    removeFixtureDir(mixedRoot);
   }
 });

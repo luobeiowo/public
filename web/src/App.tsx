@@ -9,7 +9,7 @@ import {
   RotateCw,
   Power,
 } from 'lucide-react'
-import { apiPost } from './lib/api'
+import { apiPost, isContextChangedError } from './lib/api'
 import { useWarroomStream } from './hooks/useWarroomStream'
 import { SettingsPanel } from './components/SettingsPanel'
 import { AuthCenterPanel } from './components/AuthCenterPanel'
@@ -26,9 +26,29 @@ export default function App() {
   const [restarting, setRestarting] = useState(false)
   const [shuttingDown, setShuttingDown] = useState(false)
   const [shutdownDone, setShutdownDone] = useState(false)
+  const [drafts, setDrafts] = useState<{ real: string; demoContextId: string; demo: string }>({
+    real: '',
+    demoContextId: '',
+    demo: '',
+  })
   const { state, connected, snapshotFresh, activePort, errorMsg, setErrorMsg, refreshState, retryConnect } = useWarroomStream({ paused: restarting })
 
   const runtimeMode = state?.runtime?.mode ?? 'web'
+  const contextId = state?.runtime?.contextId ?? ''
+  const contextMode: 'real' | 'demo' =
+    state?.runtime?.contextMode ?? (state?.onboarding?.demoMode ? 'demo' : 'real')
+  const isDemo = contextMode === 'demo' || Boolean(state?.onboarding?.demoMode)
+  const activeDraftText =
+    contextMode === 'demo'
+      ? (drafts.demoContextId === contextId ? drafts.demo : '')
+      : drafts.real
+  const handleDraftChange = (nextText: string) => {
+    if (contextMode === 'demo') {
+      setDrafts((prev) => ({ ...prev, demoContextId: contextId, demo: nextText }))
+    } else {
+      setDrafts((prev) => ({ ...prev, real: nextText }))
+    }
+  }
   const portLabel = activePort ? `（端口 ${activePort}）` : ''
 
   const roster = state?.kernel?.adapterRoster ?? []
@@ -45,12 +65,21 @@ export default function App() {
   ).length
 
   async function handleEmergencyStop() {
-    if (!window.confirm('确认触发全局急停 (/stop)？将立刻中止正在进行的回复并收回全员权限！')) return
+    const actionContextId = contextId
+    const promptMsg = isDemo
+      ? '确认停止当前离线演示轮次 (/stop)？（仅中止演示生成，不影响正式工作区权限）'
+      : '确认触发全局急停 (/stop)？将立刻中止正在进行的回复并收回全员权限！'
+    if (!window.confirm(promptMsg)) return
     try {
-      await apiPost('/api/stop', {})
+      await apiPost('/api/stop', {}, { contextId: actionContextId })
       await refreshState()
     } catch (err) {
-      setErrorMsg(`急停请求失败：${String(err)}`)
+      if (isContextChangedError(err)) {
+        setErrorMsg('工作区模式已切换，急停未执行，已为你刷新最新状态。')
+        await refreshState()
+      } else {
+        setErrorMsg(`急停请求失败：${String(err)}`)
+      }
     }
   }
 
@@ -116,13 +145,17 @@ export default function App() {
         <div className="flex flex-col items-center gap-3">
           <button
             type="button"
-            title={`${bossName} · 我的个人资料与头像（点击编辑）`}
-            onClick={() => setEditingBossOpen(true)}
+            title={isDemo ? `${bossName}（离线演示模式不可修改正式资料）` : `${bossName} · 我的个人资料与头像（点击编辑）`}
+            onClick={() => {
+              if (!isDemo) setEditingBossOpen(true)
+            }}
             onContextMenu={(e) => {
               e.preventDefault()
-              setEditingBossOpen(true)
+              if (!isDemo) setEditingBossOpen(true)
             }}
-            className="rounded-full ring-2 ring-transparent hover:ring-orange-400 transition cursor-pointer"
+            className={`rounded-full ring-2 ring-transparent transition ${
+              isDemo ? 'opacity-80 cursor-default' : 'hover:ring-orange-400 cursor-pointer'
+            }`}
           >
             <AvatarBadge
               avatarUrl={bossAvatarUrl}
@@ -251,18 +284,22 @@ export default function App() {
       <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
         <OnboardingBanner
           onboarding={state?.onboarding}
+          forcedDemo={state?.runtime?.forcedDemo}
           onOpenSettings={() => setActiveTab('settings')}
           onRefresh={refreshState}
         />
         <div className="flex-1 min-h-0 min-w-0 flex overflow-hidden">
-          {/* 聊天页保活，切 Tab 不丢草稿 */}
+          {/* 聊天页保活，按 contextId 隔离实例防止跨环境缓存/分页/引用串写 */}
         <div className={activeTab === 'chat' ? 'flex flex-1 min-w-0 min-h-0' : 'hidden'}>
           <ChatWorkspace
+            key={contextId || 'boot'}
             state={state}
             connected={connected}
             snapshotFresh={snapshotFresh}
             activePort={activePort}
             errorMsg={errorMsg}
+            draftText={activeDraftText}
+            onDraftChange={handleDraftChange}
             onRefresh={refreshState}
             onRetryConnect={retryConnect}
           />
@@ -279,6 +316,8 @@ export default function App() {
             emergencyStopped={emergencyStopped}
             budget={state?.kernel?.circuitBreaker}
             emergencyReason={state?.kernel?.circuitBreaker?.emergencyReason ?? ''}
+            contextId={contextId}
+            isDemo={isDemo}
             onEmergencyStop={handleEmergencyStop}
             onRefresh={refreshState}
           />
@@ -288,13 +327,18 @@ export default function App() {
           <TaskBoardPanel
             tasks={state?.tasks ?? []}
             agents={state?.agents ?? []}
+            contextId={contextId}
+            isDemo={isDemo}
             onRefresh={refreshState}
           />
         )}
 
         {activeTab === 'board' && (
           <BlackboardPanel
+            key={contextId || 'boot'}
             blackboard={state?.kernel?.blackboard}
+            contextId={contextId}
+            isDemo={isDemo}
             onRefresh={refreshState}
           />
         )}
@@ -304,6 +348,8 @@ export default function App() {
             settings={state?.settings}
             roster={state?.roster}
             escapeHatch={state?.escapeHatch}
+            contextId={contextId}
+            isDemo={isDemo}
             onRefresh={refreshState}
           />
         )}
@@ -342,7 +388,7 @@ export default function App() {
         })}
       </nav>
 
-      {editingBossOpen && (
+      {editingBossOpen && !isDemo && (
         <EditProfileModal
           target={{
             kind: 'boss',
@@ -356,19 +402,24 @@ export default function App() {
           }}
           onClose={() => setEditingBossOpen(false)}
           onSave={async (patch) => {
-            await apiPost('/api/settings', {
-              agentProfiles: {
-                boss: patch.reset
-                  ? { reset: true }
-                  : {
-                      displayName: patch.displayName,
-                      emoji: patch.emoji,
-                      avatarUrl: patch.avatarUrl,
-                      role: patch.role ?? '',
-                      persona: patch.persona ?? '',
-                    },
+            const actionContextId = contextId
+            await apiPost(
+              '/api/settings',
+              {
+                agentProfiles: {
+                  boss: patch.reset
+                    ? { reset: true }
+                    : {
+                        displayName: patch.displayName,
+                        emoji: patch.emoji,
+                        avatarUrl: patch.avatarUrl,
+                        role: patch.role ?? '',
+                        persona: patch.persona ?? '',
+                      },
+                },
               },
-            })
+              { contextId: actionContextId }
+            )
             await refreshState()
           }}
         />

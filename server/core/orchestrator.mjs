@@ -324,6 +324,7 @@ export function createRoomOrchestrator({
   fileProxy = null,
   getUserProfile = null,
   getMentionAliases = null,
+  includeLegacyAliases = true,
   memberAvailability = null,
   autonomousFaultCooldownMs = 30000,
 } = {}) {
@@ -367,7 +368,7 @@ export function createRoomOrchestrator({
 
   const buildDynamicAliases = () => {
     const merged = {
-      ...MENTION_ALIASES,
+      ...(includeLegacyAliases ? MENTION_ALIASES : {}),
       ...(typeof getMentionAliases === 'function' ? getMentionAliases() : {}),
     };
     for (const [id, ad] of adapterMap.entries()) {
@@ -1610,7 +1611,7 @@ export function createRoomOrchestrator({
         level: grantManager ? grantManager.getAgentEffectiveLevel(a.agentId) : 'L0',
         locked: stateMachine ? stateMachine.isAgentPermissionLocked(a.agentId) : false,
         osIsolationLocked: a.osIsolationVerified === false,
-        supportsFileProxy: true,
+        supportsFileProxy: a.capabilities?.fileProxy !== false,
         capabilities: a.capabilities || {
           nativeExec: a.mode === 'pull',
           fileProxy: true,

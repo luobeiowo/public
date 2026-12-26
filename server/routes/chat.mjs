@@ -35,6 +35,7 @@ export function createChatRoutes(ctx) {
     triggerBossOrchestration,
     broadcastEvent,
     broadcastLegacyState,
+    getActiveContextId,
   } = ctx;
 
   return async function handleChatRoute(req, res, url) {
@@ -67,6 +68,7 @@ export function createChatRoutes(ctx) {
       const oldestSeqId = sliced.length > 0 ? sliced[0].seq_id ?? sliced[0].id : null;
       sendJson(res, 200, {
         ok: true,
+        contextId: typeof getActiveContextId === 'function' ? getActiveContextId() : null,
         topic,
         messages: sliced,
         hasMore,

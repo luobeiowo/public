@@ -28,6 +28,14 @@ function sameAgent(a: RealAgent, b: RealAgent): boolean {
 function reconcileWarroomState(prev: WarroomState | null, next: WarroomState): WarroomState {
   if (!prev) return next
 
+  // Context isolation short-circuit: never reuse message/agent object references across mode/context switches
+  if (
+    prev.runtime?.contextId !== next.runtime?.contextId ||
+    prev.runtime?.contextMode !== next.runtime?.contextMode
+  ) {
+    return next
+  }
+
   const prevMsgMap = new Map<number, RealMessage>()
   for (const m of prev.messages) prevMsgMap.set(m.id, m)
   let messagesChanged = prev.messages.length !== next.messages.length
@@ -238,10 +246,11 @@ export function useWarroomStream(options: UseWarroomStreamOptions = {}) {
         if (disposed) return
         lastActivityRef.current = Date.now()
         try {
-          const { message } = JSON.parse((event as MessageEvent).data)
+          const { message, contextId: evtCtx } = JSON.parse((event as MessageEvent).data)
           if (!message || typeof message.id !== 'number') return
           setState((prev) => {
             if (!prev) return prev
+            if (evtCtx && prev.runtime?.contextId && evtCtx !== prev.runtime.contextId) return prev
             const exists = prev.messages.some((m) => m.id === message.id)
             const nextMsgs = exists
               ? prev.messages.map((m) => (m.id === message.id ? message : m))
@@ -257,9 +266,13 @@ export function useWarroomStream(options: UseWarroomStreamOptions = {}) {
         if (disposed) return
         lastActivityRef.current = Date.now()
         try {
-          const { inflight } = JSON.parse((event as MessageEvent).data)
+          const { inflight, contextId: evtCtx } = JSON.parse((event as MessageEvent).data)
           if (!Array.isArray(inflight)) return
-          setState((prev) => (prev ? { ...prev, inflight } : prev))
+          setState((prev) => {
+            if (!prev) return prev
+            if (evtCtx && prev.runtime?.contextId && evtCtx !== prev.runtime.contextId) return prev
+            return { ...prev, inflight }
+          })
         } catch {
           // 忽略格式异常的增量事件
         }
@@ -269,10 +282,11 @@ export function useWarroomStream(options: UseWarroomStreamOptions = {}) {
         if (disposed) return
         lastActivityRef.current = Date.now()
         try {
-          const { task } = JSON.parse((event as MessageEvent).data)
+          const { task, contextId: evtCtx } = JSON.parse((event as MessageEvent).data)
           if (!task || typeof task.id !== 'number') return
           setState((prev) => {
             if (!prev) return prev
+            if (evtCtx && prev.runtime?.contextId && evtCtx !== prev.runtime.contextId) return prev
             const others = prev.tasks.filter((t) => t.id !== task.id)
             const nextTasks = [task, ...others].sort((a, b) => b.id - a.id)
             return { ...prev, tasks: nextTasks }
@@ -286,11 +300,13 @@ export function useWarroomStream(options: UseWarroomStreamOptions = {}) {
         if (disposed) return
         lastActivityRef.current = Date.now()
         try {
-          const { blackboard } = JSON.parse((event as MessageEvent).data)
+          const { blackboard, contextId: evtCtx } = JSON.parse((event as MessageEvent).data)
           if (!blackboard) return
-          setState((prev) =>
-            prev ? { ...prev, kernel: { ...prev.kernel, blackboard } } : prev
-          )
+          setState((prev) => {
+            if (!prev) return prev
+            if (evtCtx && prev.runtime?.contextId && evtCtx !== prev.runtime.contextId) return prev
+            return { ...prev, kernel: { ...prev.kernel, blackboard } }
+          })
         } catch {
           // 忽略格式异常的增量事件
         }
@@ -300,19 +316,19 @@ export function useWarroomStream(options: UseWarroomStreamOptions = {}) {
         if (disposed) return
         lastActivityRef.current = Date.now()
         try {
-          const { channel_faults } = JSON.parse((event as MessageEvent).data)
+          const { channel_faults, contextId: evtCtx } = JSON.parse((event as MessageEvent).data)
           if (!Array.isArray(channel_faults)) return
-          setState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  kernel: {
-                    ...prev.kernel,
-                    chatHistory: { ...prev.kernel?.chatHistory, channel_faults },
-                  },
-                }
-              : prev
-          )
+          setState((prev) => {
+            if (!prev) return prev
+            if (evtCtx && prev.runtime?.contextId && evtCtx !== prev.runtime.contextId) return prev
+            return {
+              ...prev,
+              kernel: {
+                ...prev.kernel,
+                chatHistory: { ...prev.kernel?.chatHistory, channel_faults },
+              },
+            }
+          })
         } catch {
           // 忽略格式异常的增量事件
         }
@@ -322,17 +338,19 @@ export function useWarroomStream(options: UseWarroomStreamOptions = {}) {
         if (disposed) return
         lastActivityRef.current = Date.now()
         try {
-          const { convergenceNotice, circuitBreaker } = JSON.parse((event as MessageEvent).data)
-          setState((prev) =>
-            prev ? {
+          const { convergenceNotice, circuitBreaker, contextId: evtCtx } = JSON.parse((event as MessageEvent).data)
+          setState((prev) => {
+            if (!prev) return prev
+            if (evtCtx && prev.runtime?.contextId && evtCtx !== prev.runtime.contextId) return prev
+            return {
               ...prev,
               kernel: {
                 ...prev.kernel,
                 circuitBreaker: circuitBreaker ?? prev.kernel?.circuitBreaker,
                 convergenceNotice: convergenceNotice ?? null,
               },
-            } : prev
-          )
+            }
+          })
         } catch {
           // 忽略格式异常的增量事件
         }

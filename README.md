@@ -106,13 +106,14 @@ npm start
 # 或在 Linux / macOS 一键启动（缺失 dist 时自动构建前端）：
 bash start.sh
 
-# 可选：零 API Key 离线体验 Demo 模式（固定锁定 L0 沙箱）
+# 可选：零 API Key 离线体验 Demo 模式（纯内存隔离、固定锁定 L0 沙箱，不创建/修改真实数据库与配置）
 WARROOM_DEMO_MODE=1 npm start
 ```
 
 打开浏览器访问 `http://127.0.0.1:18960`。
 
 - 全新空环境首次打开时，顶部会自动显示 **Onboarding 引导横幅**（已配置密钥或团队名册的用户完全零打扰）。
+- **离线 Demo 内存隔离**：界面一键进入离线 Demo 时在独立内存环境运行（退出后演示消息与白板自动丢弃，不污染真实消息/白板/授权）；使用 `WARROOM_DEMO_MODE=1` 强制演示启动时不会初始化真实 `warroom.db` / `roster.json` / `secrets.local.json` / `memory/`，如需返回正式环境请取消该环境变量后重启服务。
 - 真实 API Key 仅填写在 `data/secrets.local.json`（POSIX 自动设 `0o600`）；也可直接在设置页的密码框写入（留空不覆盖、不存 `localStorage`）。
 
 ---

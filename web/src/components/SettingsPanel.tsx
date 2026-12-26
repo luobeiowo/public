@@ -43,6 +43,8 @@ interface SettingsPanelProps {
   settings?: PublicSettings
   roster?: RosterMember[]
   escapeHatch?: EscapeHatchState
+  contextId?: string
+  isDemo?: boolean
   onRefresh: () => Promise<void>
 }
 
@@ -71,7 +73,7 @@ const AGENT_EFFECT_HINT: Record<EditableAgentId, string> = {
   gemini: '此处配置仅用于保留的 Gemini API / 快速分身通道。',
 }
 
-export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: SettingsPanelProps) {
+export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo, onRefresh }: SettingsPanelProps) {
   const initializedRef = useRef(false)
   const [activeSection, setActiveSection] = useState<SettingsSection>('models')
   const [selectedAgent, setSelectedAgent] = useState<EditableAgentId>('dafeiyu')
@@ -150,10 +152,11 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
+    const actionContextId = contextId
     setBossAvatarUploading(true)
     setNotice(null)
     try {
-      const url = await uploadAvatarImage(file, 'boss')
+      const url = await uploadAvatarImage(file, 'boss', actionContextId)
       updateBossProfile('avatarUrl', url)
       setNotice({ ok: true, text: '个人头像已上传，点击右上角「保存全部设置」后生效。' })
     } catch (err) {
@@ -197,10 +200,11 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
+    const actionContextId = contextId
     setAvatarUploading(true)
     setNotice(null)
     try {
-      const url = await uploadAvatarImage(file, selectedAgent)
+      const url = await uploadAvatarImage(file, selectedAgent, actionContextId)
       updateCurrentProfile('avatarUrl', url)
       setNotice({ ok: true, text: '头像图片已上传，点击右上角「保存全部设置」后生效。' })
     } catch (err) {
@@ -268,7 +272,12 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
       if (clearGeminiKey) payload.geminiApiKey = ''
       else if (geminiApiKey.trim()) payload.geminiApiKey = geminiApiKey.trim()
 
-      const data = await apiPost<{ settings?: PublicSettings }>('/api/settings', payload)
+      const actionContextId = contextId
+      const data = await apiPost<{ settings?: PublicSettings }>(
+        '/api/settings',
+        payload,
+        { contextId: actionContextId }
+      )
 
       hydrateFromSettings(data.settings)
       setDeepseekApiKey('')
@@ -287,12 +296,15 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
   }
 
   async function handleToggleCustomAgent(ag: CustomAgentConfig) {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+      if (actionContextId) headers['X-Warroom-Context'] = actionContextId
       const res = await fetch(`/api/agents/custom/${encodeURIComponent(ag.id)}`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ enabled: !ag.enabled }),
       })
       const data = (await res.json()) as { ok?: boolean; error?: string }
@@ -307,12 +319,14 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
   }
 
   async function handleTestCustomAgent(ag: CustomAgentConfig) {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
       const data = await apiPost<{ ok: boolean; latencyMs: number; health?: { error?: string; model?: string } }>(
         `/api/agents/custom/${encodeURIComponent(ag.id)}/test`,
-        {}
+        {},
+        { contextId: actionContextId }
       )
       setNotice({
         ok: data.ok,
@@ -329,10 +343,13 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
 
   async function handleDeleteCustomAgent(ag: CustomAgentConfig) {
     if (!window.confirm(`确认移除自定义成员 ${ag.emoji} ${ag.displayName} (@${ag.id})？历史聊天记录仍会保留。`)) return
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      const res = await fetch(`/api/agents/custom/${encodeURIComponent(ag.id)}`, { method: 'DELETE' })
+      const headers: Record<string, string> = {}
+      if (actionContextId) headers['X-Warroom-Context'] = actionContextId
+      const res = await fetch(`/api/agents/custom/${encodeURIComponent(ag.id)}`, { method: 'DELETE', headers })
       const data = (await res.json()) as { ok?: boolean; error?: string }
       if (!res.ok || !data.ok) throw new Error(data.error || `HTTP ${res.status}`)
       await onRefresh()
@@ -345,12 +362,14 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
   }
 
   async function handlePickWorkspaceFolder() {
+    const actionContextId = contextId
     setPickingFolder(true)
     setNotice(null)
     try {
       const res = await apiPost<{ ok: boolean; cancelled?: boolean; path?: string }>(
         '/api/workspace/pick',
-        { initialPath: workspaceRoot.trim() }
+        { initialPath: workspaceRoot.trim() },
+        { contextId: actionContextId }
       )
       if (!res.cancelled && res.path) {
         setWorkspaceRoot(res.path)
@@ -381,6 +400,25 @@ export function SettingsPanel({ settings, roster, escapeHatch, onRefresh }: Sett
   const currentSectionMeta = SETTINGS_SECTIONS.find((s) => s.id === activeSection) ?? SETTINGS_SECTIONS[0]
   const CurrentSectionIcon = currentSectionMeta.icon
   const customAgents = settings?.customAgents ?? []
+
+  if (isDemo) {
+    return (
+      <div className="flex-1 bg-[#f7f7f6] flex items-center justify-center p-6">
+        <div className="max-w-lg w-full bg-white rounded-2xl border border-emerald-200 p-6 shadow-xs space-y-3">
+          <div className="flex items-center gap-2 text-emerald-900 font-semibold text-sm">
+            <Settings className="w-4 h-4 text-emerald-600" />
+            <span>离线演示模式已锁定正式设置</span>
+          </div>
+          <p className="text-xs text-stone-600 leading-relaxed">
+            为防止演示期间误改真实 API Key、成员名册、代理或远端访问配置，设置面板在离线演示模式下处于只读保护状态，且不会暴露任何真实密钥或目录路径。
+          </p>
+          <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200/80 rounded-xl px-3.5 py-2.5">
+            如需配置真实模型或管理团队名册，请先点击顶部绿色横幅中的「退出 Demo 恢复真实团队」（强制演示启动时请取消 WARROOM_DEMO_MODE=1 后重启）。
+          </p>
+        </div>
+      </div>
+    )
+  }
 
   return (
     <div className="flex-1 bg-[#f7f7f6] flex min-w-0 overflow-hidden">

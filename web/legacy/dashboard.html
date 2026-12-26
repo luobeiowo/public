@@ -916,7 +916,32 @@
       fetchState();
     });
 
+    function renderLegacyDemoBanner() {
+      const isDemo = Boolean(latestState?.onboarding?.demoMode || latestState?.runtime?.contextMode === 'demo');
+      const isForced = Boolean(latestState?.onboarding?.forcedDemo || latestState?.runtime?.forcedDemo);
+      let banner = document.getElementById('legacyDemoBanner');
+      if (isDemo) {
+        if (!banner) {
+          banner = document.createElement('div');
+          banner.id = 'legacyDemoBanner';
+          banner.style.cssText = 'background:#ecfdf5;border-bottom:1px solid #a7f3d0;color:#065f46;padding:10px 16px;font-size:13px;display:flex;align-items:center;justify-content:space-between;gap:12px;';
+          document.body.prepend(banner);
+        }
+        banner.textContent = isForced
+          ? '🧪 当前以强制离线演示模式 (WARROOM_DEMO_MODE=1) 启动：旧版页面在演示期间仅作只读提示，请前往新版页面 (/) 体验或取消环境变量后重启。'
+          : '🧪 当前处于离线演示模式（退出后演示内容将丢弃）：旧版页面在演示期间仅作只读提示，请前往新版页面 (/) 体验或退出 Demo。';
+      } else if (banner) {
+        banner.remove();
+      }
+      const postInput = document.getElementById('postContent');
+      if (postInput) {
+        postInput.disabled = isDemo;
+        if (isDemo) postInput.placeholder = '离线演示模式：旧版页面为只读状态，请切回新版页面 (/) 操作';
+      }
+    }
+
     function renderAll() {
+      renderLegacyDemoBanner();
       const kernel = latestState.kernel || {};
       const kRoster = kernel.adapterRoster || [];
       const grants = kernel.grants || [];
@@ -1826,6 +1851,10 @@
     }
 
     async function sendMessage() {
+      if (latestState?.onboarding?.demoMode || latestState?.runtime?.contextMode === 'demo') {
+        showToast('离线演示期间旧版页面为只读模式，请前往新版页面 (/) 操作');
+        return;
+      }
       const content = document.getElementById('postContent').value.trim();
       if (!content) return;
       const sender = document.getElementById('postSender').value;
@@ -1833,13 +1862,21 @@
       const chatMode = document.getElementById('chatMode').value || 'group';
       const defaultRoute = document.getElementById('defaultRoute').value || 'hakimi';
       const taskId = document.getElementById('postTaskId')?.value || 'default';
+      const actionCtx = latestState?.runtime?.contextId || '';
       document.getElementById('postContent').value = '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (actionCtx) headers['X-Warroom-Context'] = actionCtx;
       const res = await fetch('/api/post', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ sender, topic, content, chatMode, defaultRoute, taskId }),
       });
       const data = await res.json();
+      if (!res.ok || data.ok === false) {
+        showToast(data.error || ('发送失败 (HTTP ' + res.status + ')'));
+        if (res.status === 409) fetchState();
+        return;
+      }
       if (data.triggeredJobs && data.triggeredJobs.length > 0) {
         showToast('已发出并安排发言: ' + data.triggeredJobs.map((j) => j.target).join(' → '));
       } else if (!data.orchestrated) {
@@ -1853,12 +1890,19 @@
     }
 
     async function createTask() {
+      if (latestState?.onboarding?.demoMode || latestState?.runtime?.contextMode === 'demo') {
+        showToast('离线演示期间不支持创建正式任务');
+        return;
+      }
       const title = document.getElementById('taskTitle').value.trim();
       const description = document.getElementById('taskDesc').value.trim();
       if (!title || !description) return showToast('请填写任务标题和描述');
+      const actionCtx = latestState?.runtime?.contextId || '';
+      const headers = { 'Content-Type': 'application/json' };
+      if (actionCtx) headers['X-Warroom-Context'] = actionCtx;
       const res = await fetch('/api/task/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           sender: 'boss',
           title,

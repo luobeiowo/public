@@ -11,15 +11,17 @@ import {
   Sparkles,
   Save,
 } from 'lucide-react'
-import { apiPost } from '../lib/api'
+import { apiPost, isContextChangedError } from '../lib/api'
 import type { BlackboardSnapshot } from '../types/warroom'
 
 interface BlackboardPanelProps {
   blackboard?: BlackboardSnapshot
+  contextId?: string
+  isDemo?: boolean
   onRefresh: () => Promise<void>
 }
 
-export function BlackboardPanel({ blackboard, onRefresh }: BlackboardPanelProps) {
+export function BlackboardPanel({ blackboard, contextId, isDemo, onRefresh }: BlackboardPanelProps) {
   const [goalDraft, setGoalDraft] = useState<string | null>(null)
   const [pinInput, setPinInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -31,15 +33,25 @@ export function BlackboardPanel({ blackboard, onRefresh }: BlackboardPanelProps)
 
   async function handleSaveGoal() {
     if (!goalValue.trim()) return
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/blackboard/decide', { kind: 'goal', goal: goalValue.trim() })
+      await apiPost(
+        '/api/blackboard/decide',
+        { kind: 'goal', goal: goalValue.trim() },
+        { contextId: actionContextId }
+      )
       setGoalDraft(null)
-      setNotice({ ok: true, text: '公共白板目标已更新，全员下轮对话立即生效' })
+      setNotice({ ok: true, text: isDemo ? '离线演示白板目标已更新（退出后自动丢弃）' : '公共白板目标已更新，全员下轮对话立即生效' })
       await onRefresh()
     } catch (err) {
-      setNotice({ ok: false, text: `保存失败：${String(err)}` })
+      if (isContextChangedError(err)) {
+        setNotice({ ok: false, text: '工作区模式已切换，本次修改未写入，已刷新最新白板。' })
+        await onRefresh()
+      } else {
+        setNotice({ ok: false, text: `保存失败：${String(err)}` })
+      }
     } finally {
       setBusy(false)
     }
@@ -48,29 +60,41 @@ export function BlackboardPanel({ blackboard, onRefresh }: BlackboardPanelProps)
   async function handleAddPin() {
     const text = pinInput.trim()
     if (!text) return
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/blackboard/pin', { text })
+      await apiPost('/api/blackboard/pin', { text }, { contextId: actionContextId })
       setPinInput('')
       setNotice({ ok: true, text: '已新增一条置顶卡片' })
       await onRefresh()
     } catch (err) {
-      setNotice({ ok: false, text: `置顶失败：${String(err)}` })
+      if (isContextChangedError(err)) {
+        setNotice({ ok: false, text: '工作区模式已切换，置顶操作未提交，已刷新最新白板。' })
+        await onRefresh()
+      } else {
+        setNotice({ ok: false, text: `置顶失败：${String(err)}` })
+      }
     } finally {
       setBusy(false)
     }
   }
 
   async function handleUnpin(pinId: string) {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/blackboard/unpin', { pinId })
+      await apiPost('/api/blackboard/unpin', { pinId }, { contextId: actionContextId })
       setNotice({ ok: true, text: '已移除该置顶卡片' })
       await onRefresh()
     } catch (err) {
-      setNotice({ ok: false, text: `移除失败：${String(err)}` })
+      if (isContextChangedError(err)) {
+        setNotice({ ok: false, text: '工作区模式已切换，移除操作未提交，已刷新最新白板。' })
+        await onRefresh()
+      } else {
+        setNotice({ ok: false, text: `移除失败：${String(err)}` })
+      }
     } finally {
       setBusy(false)
     }
@@ -81,14 +105,20 @@ export function BlackboardPanel({ blackboard, onRefresh }: BlackboardPanelProps)
     id: string,
     action: 'promote' | 'reject' | 'apply' | 'discard'
   ) {
+    const actionContextId = contextId
     setBusy(true)
     setNotice(null)
     try {
-      await apiPost('/api/blackboard/decide', { kind, id, action })
+      await apiPost('/api/blackboard/decide', { kind, id, action }, { contextId: actionContextId })
       setNotice({ ok: true, text: '白板裁决已生效' })
       await onRefresh()
     } catch (err) {
-      setNotice({ ok: false, text: `裁决失败：${String(err)}` })
+      if (isContextChangedError(err)) {
+        setNotice({ ok: false, text: '工作区模式已切换，裁决未提交，已刷新最新白板。' })
+        await onRefresh()
+      } else {
+        setNotice({ ok: false, text: `裁决失败：${String(err)}` })
+      }
     } finally {
       setBusy(false)
     }

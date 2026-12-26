@@ -213,6 +213,14 @@ export class FailoverAdapter extends BaseAgentAdapter {
     return this.primary?.handleAckCancel?.(args);
   }
 
+  hasPendingTasks() {
+    return Boolean(this.primary?.hasPendingTasks?.() || this.inflightTasks.size > 0);
+  }
+
+  unblockLongPollWaiters(payload = { ok: true, tasks: [], demoMode: true }) {
+    return this.primary?.unblockLongPollWaiters?.(payload) || 0;
+  }
+
   dispose() {
     try {
       this.primary?.dispose?.();

@@ -106,11 +106,13 @@ npm start
 # Or on Linux / macOS (auto-builds web/dist if missing):
 bash start.sh
 
-# Optional: launch zero-API-key offline Demo mode (strictly locked to L0)
+# Optional: launch zero-API-key offline Demo mode (pure in-memory isolation, strictly locked to L0, never touches real DB/configs)
 WARROOM_DEMO_MODE=1 npm start
 ```
 
 Open `http://127.0.0.1:18960`. Fresh empty installs show the 3-step **Onboarding Banner** automatically; already configured instances remain completely undisturbed.
+
+- **In-Memory Offline Demo Isolation**: Entering Demo from the UI runs inside an isolated in-memory runtime (demo messages & blackboard are discarded on exit without touching real messages, roster, or grants). Starting with `WARROOM_DEMO_MODE=1` skips initializing real `warroom.db`, `roster.json`, `secrets.local.json`, and `memory/`; unset the environment variable and restart to return to the real workspace.
 
 ---
 

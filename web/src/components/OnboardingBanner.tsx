@@ -1,11 +1,12 @@
 import { useCallback, useState } from 'react'
 import { useAutoClearNotice } from '../hooks/useAutoClearNotice'
 import { AlertTriangle, LogOut, Sparkles, Settings2, Terminal, X } from 'lucide-react'
-import { apiPost } from '../lib/api'
+import { ApiError, apiPost } from '../lib/api'
 import type { OnboardingState } from '../types/warroom'
 
 interface OnboardingBannerProps {
   onboarding?: OnboardingState
+  forcedDemo?: boolean
   onOpenSettings: () => void
   onRefresh: () => Promise<void>
 }
@@ -21,7 +22,7 @@ function readDismissedFlag(key: string): boolean {
   }
 }
 
-export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: OnboardingBannerProps) {
+export function OnboardingBanner({ onboarding, forcedDemo, onOpenSettings, onRefresh }: OnboardingBannerProps) {
   const [setupDismissed, setSetupDismissed] = useState<boolean>(() => readDismissedFlag(DISMISS_SETUP_KEY))
   const [issueDismissed, setIssueDismissed] = useState<boolean>(() => readDismissedFlag(DISMISS_ISSUE_KEY))
   const [activating, setActivating] = useState(false)
@@ -34,6 +35,8 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
     return null
   }
 
+  const isForcedDemo = Boolean(forcedDemo || onboarding.forcedDemo)
+
   function persistDismiss(key: string, setter: (v: boolean) => void) {
     try {
       window.sessionStorage.setItem(key, '1')
@@ -44,6 +47,15 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
   }
 
   async function handleEnableDemo() {
+    if (
+      onboarding &&
+      !onboarding.needsSetup &&
+      !window.confirm(
+        '开启离线演示将把当前工作室及同一实例的所有已打开窗口统一切换为离线演示（Planner / Coder / Reviewer · 锁定 L0）。\n\n真实消息、白板、名册与现有授权将保持原封不动；演示期间产生的内容在退出后自动丢弃。确认切换？'
+      )
+    ) {
+      return
+    }
     setActivating(true)
     setNotice(null)
     try {
@@ -51,19 +63,27 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
       await onRefresh()
       setNotice({
         ok: true,
-        text: '已进入离线 Demo 独立体验环境（Planner / Coder / Reviewer · 锁定 L0 沙箱），真实配置未受任何改动！',
+        text: '已进入离线演示环境（退出后演示内容将丢弃，真实配置与授权未受影响）。',
       })
     } catch (err) {
-      setNotice({
-        ok: false,
-        text: `启用离线 Demo 失败：${err instanceof Error ? err.message : String(err)}`,
-      })
+      if (err instanceof ApiError && err.errorCode === 'REAL_BUSY') {
+        setNotice({
+          ok: false,
+          text: '真实工作区当前有正在执行的任务或进程，请等待完成后再进入离线演示。',
+        })
+      } else {
+        setNotice({
+          ok: false,
+          text: `启用离线 Demo 失败：${err instanceof Error ? err.message : String(err)}`,
+        })
+      }
     } finally {
       setActivating(false)
     }
   }
 
   async function handleExitDemo() {
+    if (isForcedDemo) return
     setExitingDemo(true)
     setNotice(null)
     try {
@@ -87,10 +107,12 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
             <Sparkles className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
             <div className="min-w-0">
               <div className="text-xs font-semibold text-emerald-950">
-                离线 Demo 独立体验环境运行中（Planner / Coder / Reviewer · 锁定 L0 纯文本沙箱）
+                离线演示 · 退出后演示内容将丢弃（Planner / Coder / Reviewer · 锁定 L0 纯文本沙箱）
               </div>
               <p className="text-[11px] text-emerald-800/90 mt-0.5">
-                真实团队名册与密钥文件保持原封未动且已暂停真实调度，可随时一键退出并恢复原有配置。
+                {isForcedDemo
+                  ? '当前以强制演示选项 (WARROOM_DEMO_MODE=1) 纯内存启动，未加载任何真实数据；请取消该启动选项并重启工作室后返回正式环境。'
+                  : '同一实例的所有已打开窗口均已切入独立内存演示；真实消息、白板、名册、密钥与授权保持原封未动，退出后自动恢复。'}
               </p>
               {notice && !notice.ok && (
                 <p className="text-[11px] text-rose-700 mt-1">{notice.text}</p>
@@ -98,22 +120,21 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
             </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="px-2.5 py-1 rounded-lg border border-emerald-300/80 bg-white hover:bg-emerald-50 text-emerald-900 text-xs font-medium cursor-pointer transition"
-            >
-              配置真实模型
-            </button>
-            <button
-              type="button"
-              disabled={exitingDemo}
-              onClick={() => void handleExitDemo()}
-              className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              <span>{exitingDemo ? '正在恢复...' : '退出 Demo 恢复真实团队'}</span>
-            </button>
+            {isForcedDemo ? (
+              <span className="px-2.5 py-1 rounded-lg border border-emerald-300/80 bg-white/80 text-emerald-900 text-xs font-medium">
+                强制演示模式 · 请重启返回正式环境
+              </span>
+            ) : (
+              <button
+                type="button"
+                disabled={exitingDemo}
+                onClick={() => void handleExitDemo()}
+                className="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+              >
+                <LogOut className="w-3.5 h-3.5" />
+                <span>{exitingDemo ? '正在恢复...' : '退出 Demo 恢复真实团队'}</span>
+              </button>
+            )}
           </div>
         </div>
       </section>
@@ -233,7 +254,7 @@ export function OnboardingBanner({ onboarding, onOpenSettings, onRefresh }: Onbo
                 <span>方式 A（零 Key 秒体验）</span>
               </div>
               <p className="text-[11px] text-stone-500 leading-relaxed">
-                立即加载 3 位离线 Demo 演示成员（锁定 L0 纯文本沙箱），零外部请求跑通群聊接龙与白板更新。
+                立即加载 3 位离线 Demo 演示成员（锁定 L0 纯文本沙箱），整间工作室及所有已打开窗口统一切换，退出后演示内容自动丢弃。
               </p>
             </div>
             <button
