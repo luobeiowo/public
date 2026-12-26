@@ -112,6 +112,7 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           generate_release_notes: true
           files: |
             release-artifacts/*.tar.gz
@@ -305,6 +306,7 @@ jobs:
       - name: Attach portable bundles to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             portable-artifacts/*.zip
             portable-artifacts/*.tar.gz
