@@ -109,6 +109,35 @@ test('RosterService supports CRUD, blocks reserved IDs and secret keys, recovers
   }
 });
 
+test('legacy migration requires per-member evidence and respects an intentionally empty roster', () => {
+  const root = makeTempDir('warroom-migration-evidence-');
+  try {
+    const create = (name) => createRosterService({ filePath: path.join(root, name + '.json') });
+    const common = {
+      legacyExists: true,
+      profiles: { boss: { displayName: '新昵称' }, codex: { displayName: 'Codex++' } },
+      secrets: { deepseekApiKey: 'sk-only-config-test' },
+      runners: { codex: { enabled: false, command: 'codex', argsTemplate: ['exec', '{{prompt}}'] } },
+    };
+    assert.deepEqual(create('empty').migrateFromLegacyIfNeeded(common).roster.members, []);
+    const legacy = { ...common, profiles: { ...common.profiles, codex: { displayName: '开发' } } };
+    const svc = create('one');
+    assert.deepEqual(svc.migrateFromLegacyIfNeeded(legacy).roster.members.map(m => m.id), ['codex']);
+    svc.deleteMember('codex');
+    assert.deepEqual(create('one').migrateFromLegacyIfNeeded(legacy).roster.members, []);
+    const runner = create('runner').migrateFromLegacyIfNeeded({
+      ...common, runners: { ...common.runners, dafeiyu: { enabled: true, command: 'dsh' } },
+    });
+    assert.deepEqual(runner.roster.members.map(m => m.id), ['dafeiyu']);
+    const custom = create('custom').migrateFromLegacyIfNeeded({
+      ...common, customAgents: [{ id: 'critic', type: 'openai-compat', model: 'test', baseUrl: 'http://localhost:11434/v1' }],
+    });
+    assert.deepEqual(custom.roster.members.map(m => m.id), ['critic']);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('RosterService migrates legacy data losslessly and initializes empty roster for fresh environment', () => {
   const root = makeTempDir('warroom-roster-migrate-');
   try {

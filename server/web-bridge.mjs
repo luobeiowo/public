@@ -60,7 +60,7 @@ import { createUploadsRoutes } from './routes/uploads.mjs';
 import { createDemoRuntime } from './services/demo-runtime.mjs';
 import { createEscapeHatchService } from './services/escape-hatch.mjs';
 import { exportReviewInbox, formatNonEmptyBlackboardSnapshot } from './services/review-export.mjs';
-import { createRosterService } from './services/roster-service.mjs';
+import { createRosterService, hasLegacyMemberProfile } from './services/roster-service.mjs';
 import { handleToolCall } from './tools.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1236,9 +1236,12 @@ export function createWarroomServer(options = {}) {
   const desktopTickets = new Map();
   const desktopSessions = new Map();
 
+  const rosterFilePath = options.rosterPath || path.join(dataDir, 'roster.json');
+  const rosterService = options.rosterService || createRosterService({ filePath: rosterFilePath });
   const configCenter =
     options.configCenter ||
     createConfigCenter({
+      getRosterSnapshot: () => rosterService.loadRoster(),
       secretsPath: options.secretsPath || path.join(dataDir, 'secrets.local.json'),
       agentProfilesPath: options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json'),
       roomProfilesPath: options.roomProfilesPath || path.join(dataDir, 'room-profiles.json'),
@@ -1264,8 +1267,6 @@ export function createWarroomServer(options = {}) {
 
   const legacyProfilesPath = options.agentProfilesPath || path.join(dataDir, 'agent-profiles.json');
   const legacyRunnersPath = options.runnersPath || path.join(dataDir, 'runners.json');
-  const rosterFilePath = options.rosterPath || path.join(dataDir, 'roster.json');
-
   const readJsonFileSafe = (filePath) => {
     try {
       if (!filePath || !fs.existsSync(filePath)) return null;
@@ -1275,48 +1276,13 @@ export function createWarroomServer(options = {}) {
     }
   };
 
-  const hasModifiedAgentProfiles = (rawProfiles) => {
-    if (!rawProfiles || typeof rawProfiles !== 'object' || Array.isArray(rawProfiles)) return false;
-    for (const [rawId, prof] of Object.entries(rawProfiles)) {
-      if (!prof || typeof prof !== 'object') continue;
-      const id = String(rawId || '').trim().toLowerCase();
-      const def = DEFAULT_AGENT_PROFILES[id];
-      if (!def) return true;
-      for (const field of ['displayName', 'emoji', 'role', 'persona', 'avatarUrl']) {
-        if (prof[field] !== undefined && String(prof[field] || '').trim() !== String(def[field] || '').trim()) {
-          return true;
-        }
-      }
-    }
-    return false;
+  // 使用旧文件的原始字段。loadAgentProfiles() 会补齐所有默认角色，不能据此推断用户的名册。
+  const preBootSnapshot = {
+    profiles: readJsonFileSafe(legacyProfilesPath),
+    runners: readJsonFileSafe(legacyRunnersPath),
+    customAgents: configCenter.loadCustomAgents(),
+    secrets: configCenter.loadSecrets(),
   };
-
-  // Capture read-only legacy file snapshot BEFORE openWarroomDb(dbPath) touches the data directory
-  const preBootSnapshot = (() => {
-    const profilesExisted = fs.existsSync(legacyProfilesPath);
-    const rawRunners = readJsonFileSafe(legacyRunnersPath);
-    const hasMeaningfulRunners = hasMeaningfulRunnersConfig(rawRunners);
-    const secrets = configCenter.loadSecrets() || {};
-    const customAgents = configCenter.loadCustomAgents() || [];
-    const hasConfiguredKey = [
-      secrets.deepseekApiKey,
-      secrets.openaiApiKey,
-      secrets.geminiApiKey,
-      ...Object.values(secrets.customAgentKeys || {}),
-    ].some(isConfiguredApiKey);
-    const legacyExists = Boolean(
-      profilesExisted || hasMeaningfulRunners || hasConfiguredKey || customAgents.length > 0
-    );
-    return {
-      profilesExisted,
-      rawRunners: hasMeaningfulRunners ? rawRunners : {},
-      hasMeaningfulRunners,
-      secrets,
-      customAgents,
-      hasConfiguredKey,
-      legacyExists,
-    };
-  })();
 
   const db = openWarroomDb(dbPath);
   let remoteAuth = loadOrCreateRemoteAuth(remoteAuthPath);
@@ -1377,21 +1343,7 @@ export function createWarroomServer(options = {}) {
     createEscapeHatchService({
       filePath: options.escapeHatchPath || path.join(dataDir, 'escape-hatch.json'),
     });
-  const rosterService =
-    options.rosterService ||
-    createRosterService({
-      filePath: rosterFilePath,
-    });
-  {
-    rosterService.migrateFromLegacyIfNeeded({
-      profiles: preBootSnapshot.legacyExists ? configCenter.loadAgentProfiles() : null,
-      customAgents: preBootSnapshot.customAgents,
-      secrets: preBootSnapshot.legacyExists ? preBootSnapshot.secrets : {},
-      runners: preBootSnapshot.rawRunners,
-      legacyExists: preBootSnapshot.legacyExists,
-      selfPort: getSelfPort(),
-    });
-  }
+  rosterService.migrateFromLegacyIfNeeded({ ...preBootSnapshot, selfPort: getSelfPort() });
   const checkCodexAvailable = () => {
     if (typeof options.isCodexAvailable === 'function') return Boolean(options.isCodexAvailable());
     if (typeof options.isCodexAvailable === 'boolean') return options.isCodexAvailable;
@@ -1426,9 +1378,9 @@ export function createWarroomServer(options = {}) {
     isRegistered: (id) => Boolean(orchestratorRef?.getAdapter?.(id)),
   });
 
-  const isUntouched017AutoRosterState = (allMembers, hasAnyApiKey, customAgents) => {
+  const isUntouched017AutoRosterState = (allMembers, customAgents) => {
     if (Array.isArray(options.adapters)) return false;
-    if (hasAnyApiKey || (Array.isArray(customAgents) && customAgents.length > 0)) return false;
+    if (customAgents.length > 0) return false;
     if (!Array.isArray(allMembers) || allMembers.length !== 3) return false;
 
     const byId = new Map(allMembers.map((m) => [m.id, m]));
@@ -1436,6 +1388,12 @@ export function createWarroomServer(options = {}) {
     const codex = byId.get('codex');
     const dafeiyu = byId.get('dafeiyu');
     if (!hakimi || !codex || !dafeiyu) return false;
+    const templateAliases = { hakimi: ['哈基米', '猫猫', 'antigravity'], codex: [], dafeiyu: ['大肥鱼'] };
+    if (allMembers.some(m => !m.autoJoinAutonomous || m.autoReadInWorkMode ||
+      m.command || m.baseUrl || m.args?.length ||
+      JSON.stringify(m.aliases) !== JSON.stringify(templateAliases[m.id]))) return false;
+    if (hakimi.model !== 'antigravity-mcp' || hakimi.failover?.primary !== 'antigravity' ||
+      JSON.stringify(hakimi.failover.fallbackOrder) !== JSON.stringify(['codex', 'deepseek', 'openai-compat'])) return false;
 
     const matchesDefaultProfile = (m, defKey) => {
       const def = DEFAULT_AGENT_PROFILES[defKey];
@@ -1474,44 +1432,66 @@ export function createWarroomServer(options = {}) {
       return false;
     }
 
-    if (hasModifiedAgentProfiles(readJsonFileSafe(legacyProfilesPath))) return false;
+    const profiles = readJsonFileSafe(legacyProfilesPath);
+    if (Object.entries(profiles || {}).some(([id, p]) => hasLegacyMemberProfile(id, p))) return false;
     if (hasMeaningfulRunnersConfig(readJsonFileSafe(legacyRunnersPath))) return false;
     if (isPullSessionActive('hakimi')) return false;
 
     try {
-      const row = db.prepare('SELECT COUNT(1) AS cnt FROM messages').get();
-      if (Number(row?.cnt || 0) > 0) return false;
-    } catch {}
+      if (db.prepare('SELECT 1 FROM messages LIMIT 1').get()) return false;
+    } catch { return false; }
 
     return true;
   };
 
-  const getRealOnboardingStatus = () => {
-    const curSecrets = configCenter.loadSecrets() || {};
-    const hasSecretsFile = Boolean(configCenter.secretsPath && fs.existsSync(configCenter.secretsPath));
+  const hasConfiguredKey = (curSecrets) => {
     const customKeys =
       curSecrets.customAgentKeys && typeof curSecrets.customAgentKeys === 'object'
         ? Object.values(curSecrets.customAgentKeys)
         : [];
-    const hasAnyApiKey = [
+    return [
       curSecrets.deepseekApiKey,
       curSecrets.openaiApiKey,
       curSecrets.geminiApiKey,
       ...customKeys,
     ].some(isConfiguredApiKey);
+  };
+
+  // 仅为已确认的空模板保留一份不含密钥的快照。升级前已配置的相同三人组不受影响。
+  const identifyInactiveTemplate = () => {
+    const members = rosterService.listMembers({ includeDisabled: true });
+    if (!isUntouched017AutoRosterState(members, preBootSnapshot.customAgents)) return null;
+    const snapshot = JSON.stringify(members);
+    db.exec('CREATE TABLE IF NOT EXISTS legacy_roster_snapshots (source TEXT PRIMARY KEY, members_json TEXT NOT NULL)');
+    if (!hasConfiguredKey(preBootSnapshot.secrets || {})) {
+      db.prepare('INSERT OR IGNORE INTO legacy_roster_snapshots (source, members_json) VALUES (?, ?)').run('0.1.7', snapshot);
+    }
+    const stored = db.prepare('SELECT members_json FROM legacy_roster_snapshots WHERE source = ?').get('0.1.7');
+    return stored?.members_json === snapshot ? snapshot : null;
+  };
+  const inactiveTemplate = identifyInactiveTemplate();
+  rosterService.setInactiveTemplate?.(Boolean(inactiveTemplate));
+
+  const getRealOnboardingStatus = () => {
+    const curSecrets = configCenter.loadSecrets() || {};
+    const hasSecretsFile = Boolean(configCenter.secretsPath && fs.existsSync(configCenter.secretsPath));
+    const hasAnyApiKey = hasConfiguredKey(curSecrets);
     const customAgents = configCenter.loadCustomAgents() || [];
+    if (inactiveTemplate) {
+      const stored = rosterService.loadStoredRoster().members;
+      rosterService.setInactiveTemplate(JSON.stringify(stored) === inactiveTemplate &&
+        isUntouched017AutoRosterState(stored, customAgents));
+    }
     const allMembers = rosterService.listMembers({ includeDisabled: true });
     const enabledMembers = allMembers.filter((m) => m.enabled !== false);
-    const rawHasRoster = allMembers.length > 0;
+    const hasRoster = allMembers.length > 0;
     // Only actual isolated Demo runtime sets demoMode=true; manual driver='demo' members remain in real workspace
     const demoMode = false;
-    const untouched017 = isUntouched017AutoRosterState(allMembers, hasAnyApiKey, customAgents);
-    const hasRoster = Boolean(rawHasRoster && !untouched017);
 
     const usableMemberIds = [];
     const missingConfigMembers = [];
 
-    if (!untouched017) {
+    if (hasRoster) {
       for (const member of enabledMembers) {
         const evalRes = memberAvailability.evaluate(member.id, {
           member,
@@ -1532,7 +1512,8 @@ export function createWarroomServer(options = {}) {
     }
 
     const hasUsableMember = usableMemberIds.length > 0;
-    const needsSetup = Boolean(!hasRoster && !hasAnyApiKey && !isPullSessionActive('hakimi'));
+    // 密钥和成员是两项独立配置。单独保存密钥不能完成团队初始化。
+    const needsSetup = !hasRoster && !customAgents.some((m) => m?.id && m.enabled !== false) && !isPullSessionActive('hakimi');
     const configIssue = Boolean(
       !needsSetup && hasRoster && (missingConfigMembers.length > 0 || enabledMembers.length === 0)
     );
@@ -1715,16 +1696,7 @@ export function createWarroomServer(options = {}) {
       auditLogger,
     });
     registry.register(escapeHatchAdapter);
-    registry.register(
-      createCodexAdapter({
-        agentId: 'codex',
-        displayName: `${startupProfiles.codex.emoji} ${startupProfiles.codex.displayName}`.trim(),
-        persona: startupProfiles.codex.persona,
-        sandboxDir: path.join(memoryDir, 'sandbox', 'codex'),
-        proxyConfig: startupProxy,
-      })
-    );
-    if (secrets.deepseekApiKey || options.enableDeepSeekStubs) {
+    if (options.enableDeepSeekStubs) {
       registry.register(
         createDeepSeekAdapter({
           agentId: 'dafeiyu',
@@ -1753,13 +1725,9 @@ export function createWarroomServer(options = {}) {
       const id = String(rawId || '').trim().toLowerCase();
       if (!rosterService.getMember(id) || !prof || typeof prof !== 'object') continue;
       try {
-        rosterService.updateMember(id, {
-          displayName: prof.displayName,
-          emoji: prof.emoji,
-          role: prof.role,
-          persona: prof.persona,
-          avatarUrl: prof.avatarUrl || '',
-        });
+        const fields = ['displayName', 'emoji', 'role', 'persona', 'avatarUrl'];
+        const updates = fields.filter(key => patch[rawId].reset === true || Object.hasOwn(patch[rawId], key));
+        if (updates.length) rosterService.updateMember(id, Object.fromEntries(updates.map(key => [key, prof[key] || ''])));
       } catch {}
     }
   });
@@ -1808,6 +1776,8 @@ export function createWarroomServer(options = {}) {
   const syncCustomAgentRuntime = async (agentCfg, { skipHealthRefresh = false } = {}) => {
     if (!agentCfg?.id) return null;
     const id = String(agentCfg.id).trim().toLowerCase();
+    // 旧接口直接更新自定义成员时也必须服从当前名册的禁用决定。
+    if (rosterService.getMember(id)?.enabled === false) return null;
     try {
       db.prepare(
         'INSERT INTO agents (id, display_name, emoji, role, avatar_url, last_seen_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name, emoji=excluded.emoji, role=excluded.role, avatar_url=excluded.avatar_url'
@@ -2032,67 +2002,6 @@ export function createWarroomServer(options = {}) {
       }
     }
     return adapter;
-  };
-
-  const materializeLegacyMembersIfEmpty = (profilesOverride = null, secretsOverride = null) => {
-    if (Array.isArray(options.adapters) || modePhase !== 'REAL') return false;
-    if (rosterService.listMembers({ includeDisabled: true }).length > 0) return false;
-    const profs = profilesOverride || configCenter.loadAgentProfiles();
-    const secs = secretsOverride || configCenter.loadSecrets() || {};
-    const hasCustomProf = hasModifiedAgentProfiles(profs);
-    const hasDeepSeek = isConfiguredApiKey(secs.deepseekApiKey);
-    if (!hasCustomProf && !hasDeepSeek) return false;
-
-    const selfPort = getSelfPort();
-    const defaults = [
-      {
-        id: 'hakimi',
-        displayName: profs?.hakimi?.displayName || '哈基米 (Antigravity)',
-        emoji: profs?.hakimi?.emoji || '🐱',
-        role: profs?.hakimi?.role || '全栈主控 / 架构与实现',
-        persona: profs?.hakimi?.persona || '',
-        aliases: ['哈基米', '猫猫', 'antigravity'],
-        driver: 'failover',
-        model: 'antigravity-mcp',
-        maxGrantLevel: 'L3',
-        enabled: true,
-        autoJoinAutonomous: true,
-        avatarUrl: profs?.hakimi?.avatarUrl || '',
-        failover: { primary: 'antigravity', fallbackOrder: ['codex', 'deepseek', 'openai-compat'] },
-      },
-      {
-        id: 'codex',
-        displayName: profs?.codex?.displayName || 'Codex++',
-        emoji: profs?.codex?.emoji || '🤖',
-        role: profs?.codex?.role || '硬核编码 / 补丁重构与单测',
-        persona: profs?.codex?.persona || '',
-        aliases: [],
-        driver: 'codex',
-        model: 'gpt-6-luna',
-        maxGrantLevel: 'L2',
-        enabled: true,
-        autoJoinAutonomous: true,
-        avatarUrl: profs?.codex?.avatarUrl || '',
-      },
-      {
-        id: 'dafeiyu',
-        displayName: profs?.dafeiyu?.displayName || '大肥鱼 (DSH)',
-        emoji: profs?.dafeiyu?.emoji || '🐟',
-        role: profs?.dafeiyu?.role || '深度推理 / 摸底审查与锐评',
-        persona: profs?.dafeiyu?.persona || '',
-        aliases: ['大肥鱼'],
-        driver: 'deepseek',
-        model: secs?.deepseekModel || 'deepseek-chat',
-        maxGrantLevel: 'L2',
-        enabled: Boolean(hasDeepSeek || hasCustomProf),
-        autoJoinAutonomous: true,
-        avatarUrl: profs?.dafeiyu?.avatarUrl || '',
-      },
-    ];
-    for (const item of defaults) {
-      rosterService.saveMember(item, { createOnly: false, selfPort });
-    }
-    return true;
   };
 
   const syncActiveRuntimeAdapters = async () => {
@@ -3239,8 +3148,7 @@ export function createWarroomServer(options = {}) {
         await syncActiveRuntimeAdapters();
       }
     },
-    onSettingsUpdated: async (updated) => {
-      materializeLegacyMembersIfEmpty(updated?.agentProfiles, updated?.secrets);
+    onSettingsUpdated: async () => {
       if (modePhase === 'REAL') {
         await syncActiveRuntimeAdapters();
       }
@@ -3256,23 +3164,6 @@ export function createWarroomServer(options = {}) {
     getEscapeHatchAdapter,
     restartServer,
     exitOnShutdown: Boolean(options.exitOnShutdown),
-    ensureDafeiyuAdapter: (secrets) => {
-      if (modePhase !== 'REAL') return false;
-      if (!isConfiguredApiKey(secrets?.deepseekApiKey) || registry.get('dafeiyu')) return false;
-      const profs = configCenter.loadAgentProfiles();
-      const adapter = createDeepSeekAdapter({
-        agentId: 'dafeiyu',
-        displayName: `${profs.dafeiyu.emoji} ${profs.dafeiyu.displayName}`.trim(),
-        model: secrets.deepseekModel || 'deepseek-chat',
-        persona: profs.dafeiyu.persona,
-        apiKey: secrets.deepseekApiKey,
-        secretsPath: configCenter.secretsPath,
-        proxyConfig: configCenter.getProxyConfig(secrets),
-      });
-      registry.register(adapter);
-      orchestrator.registerAdapter(adapter);
-      return true;
-    },
     setLastConvergenceNotice: (val) => {
       lastConvergenceNotice = val;
     },

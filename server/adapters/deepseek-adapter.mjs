@@ -2,6 +2,8 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import { isIP } from 'node:net';
+import tls from 'node:tls';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseRoomOutput } from '../core/protocol.mjs';
@@ -21,6 +23,32 @@ function loadDeepSeekKeyFromSecrets(secretsPath = DEFAULT_SECRETS_PATH) {
   } catch {
     return '';
   }
+}
+
+// CONNECT 成功后让 ClientRequest 直接复用隧道。仅设置 options.socket 会另建直连。
+function useTunnel(options, target, socket) {
+  const host = target.hostname.replace(/^\[|\]$/g, '');
+  options.createConnection = () => target.protocol === 'http:' ? socket : tls.connect({
+    socket,
+    host,
+    servername: isIP(host) ? undefined : host,
+  });
+}
+
+function createProxyConnect(proxyUrlStr, target, port, timeoutMs) {
+  const proxy = new URL(proxyUrlStr);
+  const transport = proxy.protocol === 'https:' ? https : http;
+  const authority = `${target.hostname}:${port}`;
+  const req = transport.request({
+    host: proxy.hostname.replace(/^\[|\]$/g, ''),
+    port: proxy.port || undefined,
+    method: 'CONNECT',
+    path: authority,
+    headers: { Host: authority },
+    timeout: Math.min(timeoutMs, 5000),
+  });
+  req.on('timeout', () => req.destroy(new Error('代理连接超时')));
+  return req;
 }
 
 function shouldBypassProxy(hostname, noProxyStr = '') {
@@ -44,7 +72,7 @@ export function postJsonHttps(urlStr, headers, bodyObj, { proxyConfig = null, ti
 
     const reqOptions = {
       hostname: targetUrl.hostname,
-      port: Number(targetUrl.port || 443),
+      port: Number(targetUrl.port || (targetUrl.protocol === 'http:' ? 80 : 443)),
       path: targetUrl.pathname + targetUrl.search,
       method: 'POST',
       headers: {
@@ -68,6 +96,7 @@ export function postJsonHttps(urlStr, headers, bodyObj, { proxyConfig = null, ti
       try { activeSocket?.destroy(); } catch {}
     };
     const onAbort = () => {
+      clearTimeout(timer);
       abortAll();
       if (!settled) {
         settled = true;
@@ -93,9 +122,7 @@ export function postJsonHttps(urlStr, headers, bodyObj, { proxyConfig = null, ti
       }
       if (socket) {
         activeSocket = socket;
-        reqOptions.socket = socket;
-        reqOptions.agent = false;
-        reqOptions.servername = targetUrl.hostname;
+        useTunnel(reqOptions, targetUrl, socket);
       }
       const transport = targetUrl.protocol === 'http:' ? http : https;
       const req = transport.request(reqOptions, (res) => {
@@ -131,14 +158,7 @@ export function postJsonHttps(urlStr, headers, bodyObj, { proxyConfig = null, ti
       return;
     }
 
-    const proxyUrl = new URL(proxyUrlStr);
-    connectReq = http.request({
-      host: proxyUrl.hostname,
-      port: Number(proxyUrl.port || 7890),
-      method: 'CONNECT',
-      path: `${targetUrl.hostname}:${targetUrl.port || 443}`,
-      timeout: Math.min(timeoutMs, 5000),
-    });
+    connectReq = createProxyConnect(proxyUrlStr, targetUrl, reqOptions.port, timeoutMs);
     connectReq.on('connect', (res, socket) => {
       if (res.statusCode === 200) {
         doHttps(socket);
@@ -194,6 +214,7 @@ export function getJsonHttps(urlStr, headers = {}, { proxyConfig = null, timeout
       try { activeSocket?.destroy(); } catch {}
     };
     const onAbort = () => {
+      clearTimeout(timer);
       abortAll();
       if (!settled) {
         settled = true;
@@ -219,9 +240,7 @@ export function getJsonHttps(urlStr, headers = {}, { proxyConfig = null, timeout
       }
       if (socket) {
         activeSocket = socket;
-        reqOptions.socket = socket;
-        reqOptions.agent = false;
-        reqOptions.servername = targetUrl.hostname;
+        useTunnel(reqOptions, targetUrl, socket);
       }
       const transport = isHttp ? http : https;
       const req = transport.request(reqOptions, (res) => {
@@ -251,19 +270,12 @@ export function getJsonHttps(urlStr, headers = {}, { proxyConfig = null, timeout
     };
 
     const proxyUrlStr = proxyConfig?.httpsProxy || proxyConfig?.httpProxy || '';
-    if (isHttp || !proxyUrlStr || shouldBypassProxy(targetUrl.hostname, proxyConfig?.noProxy)) {
+    if (!proxyUrlStr || shouldBypassProxy(targetUrl.hostname, proxyConfig?.noProxy)) {
       doRequest(null);
       return;
     }
 
-    const proxyUrl = new URL(proxyUrlStr);
-    connectReq = http.request({
-      host: proxyUrl.hostname,
-      port: Number(proxyUrl.port || 7890),
-      method: 'CONNECT',
-      path: `${targetUrl.hostname}:${targetUrl.port || 443}`,
-      timeout: Math.min(timeoutMs, 5000),
-    });
+    connectReq = createProxyConnect(proxyUrlStr, targetUrl, reqOptions.port, timeoutMs);
     connectReq.on('connect', (res, socket) => {
       if (res.statusCode === 200) {
         doRequest(socket);

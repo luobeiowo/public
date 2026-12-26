@@ -37,7 +37,8 @@ export default function App() {
   const contextId = state?.runtime?.contextId ?? ''
   const contextMode: 'real' | 'demo' =
     state?.runtime?.contextMode ?? (state?.onboarding?.demoMode ? 'demo' : 'real')
-  const isDemo = contextMode === 'demo' || Boolean(state?.onboarding?.demoMode)
+  const isForcedDemo = Boolean(state?.runtime?.forcedDemo || state?.onboarding?.forcedDemo)
+  const isDemo = contextMode === 'demo' || Boolean(state?.onboarding?.demoMode) || isForcedDemo
   const activeDraftText =
     contextMode === 'demo'
       ? (drafts.demoContextId === contextId ? drafts.demo : '')
@@ -284,7 +285,8 @@ export default function App() {
       <div className="flex-1 min-h-0 min-w-0 flex flex-col overflow-hidden">
         <OnboardingBanner
           onboarding={state?.onboarding}
-          forcedDemo={state?.runtime?.forcedDemo}
+          demoMode={isDemo}
+          forcedDemo={isForcedDemo}
           onOpenSettings={() => setActiveTab('settings')}
           onRefresh={refreshState}
         />

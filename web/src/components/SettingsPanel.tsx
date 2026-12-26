@@ -73,8 +73,20 @@ const AGENT_EFFECT_HINT: Record<EditableAgentId, string> = {
   gemini: '此处配置仅用于保留的 Gemini API / 快速分身通道。',
 }
 
+function settingsFields(s: PublicSettings) {
+  return {
+    deepseekModel: s.dafeiyu?.model || 'deepseek-chat',
+    openaiBaseUrl: s.codex?.baseUrl || 'https://api.openai.com/v1',
+    openaiModel: s.codex?.model || 'gpt-4.1-mini',
+    geminiModel: s.gemini?.model || 'gemini-4-hydrogen',
+    geminiSearchGrounding: s.gemini?.searchGrounding !== false,
+    proxyUrl: s.proxyUrl || '',
+    workspaceRoot: s.workspaceRoot || s.warroomRoot || '',
+  }
+}
+
 export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo, onRefresh }: SettingsPanelProps) {
-  const initializedRef = useRef(false)
+  const baseline = useRef<PublicSettings | null>(null)
   const [activeSection, setActiveSection] = useState<SettingsSection>('models')
   const [selectedAgent, setSelectedAgent] = useState<EditableAgentId>('dafeiyu')
 
@@ -93,7 +105,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
   const [geminiApiKey, setGeminiApiKey] = useState('')
   const [clearGeminiKey, setClearGeminiKey] = useState(false)
 
-  const [proxyUrl, setProxyUrl] = useState('http://127.0.0.1:7890')
+  const [proxyUrl, setProxyUrl] = useState('')
   const [workspaceRoot, setWorkspaceRoot] = useState('')
   const [pickingFolder, setPickingFolder] = useState(false)
   const [folderBrowserOpen, setFolderBrowserOpen] = useState(false)
@@ -110,22 +122,21 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
 
   function hydrateFromSettings(s?: PublicSettings) {
     if (!s) return
-    if (s.agentProfiles) {
-      setProfiles(structuredClone(s.agentProfiles))
-    }
-    setDeepseekModel(s.dafeiyu?.model || 'deepseek-chat')
-    setOpenaiBaseUrl(s.codex?.baseUrl || 'https://api.openai.com/v1')
-    setOpenaiModel(s.codex?.model || 'gpt-4.1-mini')
-    setGeminiModel(s.gemini?.model || 'gemini-4-hydrogen')
-    setGeminiSearchGrounding(s.gemini?.searchGrounding !== false)
-    setProxyUrl(s.proxyUrl || 'http://127.0.0.1:7890')
-    setWorkspaceRoot(s.workspaceRoot || s.warroomRoot || '')
+    baseline.current = s
+    const values = settingsFields(s)
+    setProfiles(structuredClone(s.agentProfiles || {}))
+    setDeepseekModel(values.deepseekModel)
+    setOpenaiBaseUrl(values.openaiBaseUrl)
+    setOpenaiModel(values.openaiModel)
+    setGeminiModel(values.geminiModel)
+    setGeminiSearchGrounding(values.geminiSearchGrounding)
+    setProxyUrl(values.proxyUrl)
+    setWorkspaceRoot(values.workspaceRoot)
   }
 
   // 只在首次拿到 settings 时填入，避免 3 秒轮询冲掉正在编辑的文字
   useEffect(() => {
-    if (settings && !initializedRef.current) {
-      initializedRef.current = true
+    if (settings && !baseline.current) {
       hydrateFromSettings(settings)
     }
   }, [settings])
@@ -158,7 +169,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
     try {
       const url = await uploadAvatarImage(file, 'boss', actionContextId)
       updateBossProfile('avatarUrl', url)
-      setNotice({ ok: true, text: '个人头像已上传，点击右上角「保存全部设置」后生效。' })
+      setNotice({ ok: true, text: '个人头像已上传，点击右上角「保存设置」后生效。' })
     } catch (err) {
       setNotice({ ok: false, text: `头像上传失败：${err instanceof Error ? err.message : String(err)}` })
     } finally {
@@ -175,7 +186,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
       persona: '',
     }
     setProfiles((prev) => ({ ...prev, boss: { ...def } }))
-    setNotice({ ok: true, text: '已将个人资料恢复为默认值，点击「保存全部设置」后生效。' })
+    setNotice({ ok: true, text: '已将个人资料恢复为默认值，点击「保存设置」后生效。' })
   }
 
   const currentProfile: AgentProfileItem = profiles[selectedAgent] ?? {
@@ -206,7 +217,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
     try {
       const url = await uploadAvatarImage(file, selectedAgent, actionContextId)
       updateCurrentProfile('avatarUrl', url)
-      setNotice({ ok: true, text: '头像图片已上传，点击右上角「保存全部设置」后生效。' })
+      setNotice({ ok: true, text: '头像图片已上传，点击右上角「保存设置」后生效。' })
     } catch (err) {
       setNotice({ ok: false, text: `头像上传失败：${err instanceof Error ? err.message : String(err)}` })
     } finally {
@@ -223,7 +234,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
     }))
     setNotice({
       ok: true,
-      text: `已将 ${selectedAgent} 的表单恢复为默认值，点击「保存全部设置」后正式生效。`,
+      text: `已将 ${selectedAgent} 的表单恢复为默认值，点击「保存设置」后正式生效。`,
     })
   }
 
@@ -248,10 +259,12 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
   }
 
   async function handleSave() {
+    if (!baseline.current || isDemo || busy) return
     setBusy(true)
     setNotice(null)
     try {
-      const payload: Record<string, unknown> = {
+      const before = settingsFields(baseline.current)
+      const values = {
         deepseekModel: deepseekModel.trim(),
         openaiBaseUrl: openaiBaseUrl.trim(),
         openaiModel: openaiModel.trim(),
@@ -259,8 +272,23 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
         geminiSearchGrounding,
         proxyUrl: proxyUrl.trim(),
         workspaceRoot: workspaceRoot.trim(),
-        agentProfiles: profiles,
       }
+      // 与打开表单时的快照比较，避免覆盖另一个窗口刚更新的无关字段。
+      const payload: Record<string, unknown> = {}
+      for (const key of Object.keys(values) as (keyof typeof values)[]) {
+        if (values[key] !== before[key]) payload[key] = values[key]
+      }
+      const changedProfiles: Record<string, Partial<AgentProfileItem>> = {}
+      for (const [id, profile] of Object.entries(profiles)) {
+        const original = baseline.current.agentProfiles?.[id]
+        const delta = Object.fromEntries(
+          Object.entries(profile).filter(([field, value]) =>
+            String(value ?? '').trim() !== String(original?.[field as keyof AgentProfileItem] ?? '').trim()
+          )
+        )
+        if (Object.keys(delta).length) changedProfiles[id] = delta
+      }
+      if (Object.keys(changedProfiles).length) payload.agentProfiles = changedProfiles
 
       // 留空的 API Key 不传，防止 saveSecrets 把已存的 Key 误删
       if (clearDeepseekKey) payload.deepseekApiKey = ''
@@ -272,8 +300,12 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
       if (clearGeminiKey) payload.geminiApiKey = ''
       else if (geminiApiKey.trim()) payload.geminiApiKey = geminiApiKey.trim()
 
+      if (!Object.keys(payload).length) {
+        setNotice({ ok: true, text: '没有需要保存的更改。' })
+        return
+      }
       const actionContextId = contextId
-      const data = await apiPost<{ settings?: PublicSettings }>(
+      const data = await apiPost<{ changed: boolean; settings?: PublicSettings }>(
         '/api/settings',
         payload,
         { contextId: actionContextId }
@@ -286,8 +318,8 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
       setClearDeepseekKey(false)
       setClearOpenaiKey(false)
       setClearGeminiKey(false)
-      setNotice({ ok: true, text: '设置与成员人设已保存！名字/分工已同步，提示词变更必要时重启本地后端生效。' })
-      await onRefresh()
+      setNotice({ ok: true, text: data.changed ? '已保存更改。' : '没有需要保存的更改。' })
+      if (data.changed) await onRefresh()
     } catch (err) {
       setNotice({ ok: false, text: `保存失败：${String(err)}` })
     } finally {
@@ -373,7 +405,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
       )
       if (!res.cancelled && res.path) {
         setWorkspaceRoot(res.path)
-        setNotice({ ok: true, text: `已选择目录：${res.path}，点击右上角「保存全部设置」后生效。` })
+        setNotice({ ok: true, text: `已选择目录：${res.path}，点击右上角「保存设置」后生效。` })
       }
     } catch {
       // 非本机浏览器或不支持系统弹窗时，无缝降级到网页目录浏览器
@@ -540,7 +572,7 @@ export function SettingsPanel({ settings, roster, escapeHatch, contextId, isDemo
                       type="text"
                       value={proxyUrl}
                       onChange={(e) => setProxyUrl(e.target.value)}
-                      placeholder="http://127.0.0.1:7890"
+                      placeholder="留空不使用代理，例如 http://127.0.0.1:7890"
                       className="w-full rounded-xl border border-stone-200 bg-stone-50 px-3 py-1.5 text-xs font-mono text-stone-800 outline-none focus:border-amber-400"
                     />
                   </div>

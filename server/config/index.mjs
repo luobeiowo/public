@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { isConfiguredApiKey } from '../core/member-availability.mjs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -205,6 +206,7 @@ export function createConfigCenter({
     : WORKSPACE_CONFIG_PATH,
   profilePath = PROFILE_PATH,
   customAgentsPath = CUSTOM_AGENTS_PATH,
+  getRosterSnapshot = () => ({}),
 } = {}) {
   const listeners = new Set();
   let lkgSecrets = null;
@@ -526,8 +528,21 @@ export function createConfigCenter({
     }
   };
 
-  const loadCustomAgents = () =>
+  const loadStoredCustomAgents = () =>
     loadJsonWithLkg(customAgentsPath, () => lkgCustomAgents, (v) => { lkgCustomAgents = v; }, [], Array.isArray);
+
+  const loadCustomAgents = () => {
+    const stored = loadStoredCustomAgents();
+    if (!stored.length) return stored;
+    const { retiredLegacyIds = [], members = [] } = getRosterSnapshot();
+    const retired = new Set(retiredLegacyIds);
+    const disabled = new Set(members.filter(m => m.enabled === false).map(m => m.id));
+    return stored.flatMap((item) => {
+      const id = String(item?.id || '').trim().toLowerCase();
+      if (!id || retired.has(id)) return [];
+      return [disabled.has(id) ? { ...item, enabled: false } : item];
+    });
+  };
 
   const writeCustomAgents = (list) => {
     writeJsonAtomic(customAgentsPath, list);
@@ -564,6 +579,9 @@ export function createConfigCenter({
 
   const saveCustomAgent = (entry = {}, { apiKey, clearApiKey, selfPort = 18960 } = {}) => {
     const id = String(entry.id || '').trim().toLowerCase();
+    if (getRosterSnapshot().retiredLegacyIds?.includes(id)) {
+      throw new Error('该旧成员已从团队移除，请通过团队名册重新添加。');
+    }
     if (!/^[a-z][a-z0-9_-]{1,23}$/.test(id) || BUILTIN_AGENT_IDS.has(id)) {
       throw new Error('成员 ID 需为 2~24 位小写字母/数字/下划线/短横线，且不能与内置成员重名');
     }
@@ -643,7 +661,7 @@ export function createConfigCenter({
 
   const deleteCustomAgent = (agentId) => {
     const id = String(agentId || '').trim().toLowerCase();
-    const list = loadCustomAgents();
+    const list = loadStoredCustomAgents();
     const next = list.filter((a) => a.id !== id);
     if (next.length !== list.length) {
       writeCustomAgents(next);
@@ -732,7 +750,7 @@ export function createConfigCenter({
     return () => listeners.delete(listener);
   };
 
-  const applyToRuntime = ({ db = null, registry = null, secrets = loadSecrets(), agentProfiles = loadAgentProfiles() } = {}) => {
+  const applyToRuntime = ({ db = null, registry = null, secrets = loadSecrets(), agentProfiles = loadAgentProfiles(), refreshSecrets = true } = {}) => {
     const proxyConfig = buildProxyConfig(secrets);
     if (db) {
       try {
@@ -755,13 +773,13 @@ export function createConfigCenter({
             if (typeof adapter.setPersona === 'function') adapter.setPersona(prof.persona);
           } catch {}
         }
-        if ('proxyConfig' in adapter) {
+        if (refreshSecrets && 'proxyConfig' in adapter) {
           adapter.proxyConfig = proxyConfig;
         }
       }
 
       const dafeiyuAdapter = registry.get('dafeiyu');
-      if (dafeiyuAdapter) {
+      if (refreshSecrets && dafeiyuAdapter) {
         dafeiyuAdapter.model = String(secrets.deepseekModel || '').trim() || 'deepseek-chat';
         dafeiyuAdapter._explicitApiKey = String(secrets.deepseekApiKey || '').trim();
         dafeiyuAdapter.proxyConfig = proxyConfig;
@@ -771,13 +789,63 @@ export function createConfigCenter({
     return { secrets, agentProfiles, proxyConfig };
   };
 
+  // 旧客户端会把显示用的默认值整份回传。避免把相同的值写成显式配置。
+  const collectSecretChanges = (patch, saved) => {
+    const changes = {};
+    const effective = {
+      deepseekModel: saved.deepseekModel || 'deepseek-chat',
+      geminiModel: resolveGeminiModel(saved),
+      openaiBaseUrl: saved.openaiBaseUrl || 'https://api.openai.com/v1',
+      openaiModel: saved.openaiModel || 'gpt-4.1-mini',
+      proxyUrl: saved.proxyUrl || '',
+    };
+    for (const key of [...Object.keys(effective), 'deepseekApiKey', 'geminiApiKey', 'openaiApiKey']) {
+      if (patch[key] === undefined) continue;
+      if (typeof patch[key] !== 'string') throw new Error(key + ' 必须是字符串');
+      const value = patch[key].trim();
+      // 只有显式空串表示清除，粘贴的空白不应抹掉原密钥。
+      if (key.endsWith('ApiKey') && !value && patch[key] !== '') continue;
+      if (value === String(saved[key] || '').trim() || value === effective[key]) continue;
+      if (key === 'proxyUrl' && value && !buildProxyConfig({ proxyUrl: value })) {
+        throw new Error('代理地址须包含 http:// 或 https://，留空可关闭代理');
+      }
+      if (key.endsWith('ApiKey') && value && !isConfiguredApiKey(value)) {
+        throw new Error(key + ' 不能使用占位符，请填写有效密钥或留空');
+      }
+      changes[key] = value;
+    }
+    if (patch.geminiSearchGrounding !== undefined &&
+        Boolean(patch.geminiSearchGrounding) !== (saved.geminiSearchGrounding !== false)) {
+      changes.geminiSearchGrounding = Boolean(patch.geminiSearchGrounding);
+    }
+    return changes;
+  };
+
+  const collectProfileChanges = (patch, current, defaults) => {
+    const changes = {};
+    for (const [id, def] of Object.entries(defaults)) {
+      const item = patch?.[id];
+      if (!item || typeof item !== 'object') continue;
+      const delta = {};
+      for (const key of Object.keys(def)) {
+        if (item.reset !== true && item[key] === undefined) continue;
+        const limit = { displayName: 40, emoji: 8, role: 120, persona: 4000 }[key];
+        const value = item.reset === true ? def[key] : key === 'avatarUrl'
+          ? sanitizeAvatarUrl(item[key]) : String(item[key] || '').trim().slice(0, limit);
+        if ((value || def[key]) !== current[id][key]) delta[key] = value;
+      }
+      if (Object.keys(delta).length) changes[id] = item.reset === true ? { reset: true } : delta;
+    }
+    return changes;
+  };
+
   const updateSettings = (patch = {}, runtime = null) => {
     const {
-      agentProfiles: profilePatch,
-      roomProfiles: roomProfilePatch,
+      agentProfiles: requestedProfiles,
+      roomProfiles: requestedRooms,
       workspaceRoot: workspacePatch,
       resetWorkspaceRoot,
-      ...secretPatch
+      ...requestedSecrets
     } = patch || {};
     // Validate workspaceRoot BEFORE writing any config files to prevent partial updates (F-09)
     if (resetWorkspaceRoot !== true && workspacePatch !== undefined && String(workspacePatch).trim()) {
@@ -786,21 +854,35 @@ export function createConfigCenter({
         throw new Error(`工作区目录不存在或不是有效文件夹: ${rawWs}`);
       }
     }
-    const secrets = saveSecrets(secretPatch);
-    const agentProfiles =
-      profilePatch && typeof profilePatch === 'object' ? saveAgentProfiles(profilePatch) : loadAgentProfiles();
-    const roomProfiles =
-      roomProfilePatch && typeof roomProfilePatch === 'object' ? saveRoomProfiles(roomProfilePatch) : loadRoomProfiles();
+    const currentSecrets = loadSecrets();
+    const currentProfiles = loadAgentProfiles();
+    const currentRooms = loadRoomProfiles();
+    const secretPatch = collectSecretChanges(requestedSecrets, currentSecrets);
+    const profilePatch = collectProfileChanges(requestedProfiles, currentProfiles, DEFAULT_AGENT_PROFILES);
+    const roomProfilePatch = collectProfileChanges(requestedRooms, currentRooms, DEFAULT_ROOM_PROFILES);
     let workspaceCfg = loadWorkspaceConfig();
-    if (resetWorkspaceRoot === true) {
-      workspaceCfg = saveWorkspaceConfig('', { reset: true });
-    } else if (workspacePatch !== undefined && String(workspacePatch).trim()) {
-      workspaceCfg = saveWorkspaceConfig(String(workspacePatch).trim());
+    const rawRoot = String(workspacePatch || '').trim();
+    const workspaceChanged = resetWorkspaceRoot === true
+      ? fs.existsSync(workspaceConfigPath)
+      : Boolean(rawRoot && fs.realpathSync(rawRoot) !== workspaceCfg.workspaceRoot);
+    const secretChanged = Object.keys(secretPatch).length > 0;
+    const profileIds = Object.keys(profilePatch);
+    const roomsChanged = Object.keys(roomProfilePatch).length > 0;
+    const changed = Boolean(secretChanged || profileIds.length || roomsChanged || workspaceChanged);
+    const secrets = secretChanged ? saveSecrets(secretPatch) : currentSecrets;
+    const agentProfiles = profileIds.length ? saveAgentProfiles(profilePatch) : currentProfiles;
+    const roomProfiles = roomsChanged ? saveRoomProfiles(roomProfilePatch) : currentRooms;
+    if (workspaceChanged) {
+      workspaceCfg = saveWorkspaceConfig(rawRoot, { reset: resetWorkspaceRoot === true });
     }
     const proxyConfig = buildProxyConfig(secrets);
 
-    if (runtime) {
-      applyToRuntime({ ...runtime, secrets, agentProfiles });
+    if (runtime && (secretChanged || profileIds.length)) {
+      applyToRuntime({
+        ...runtime, secrets,
+        agentProfiles: Object.fromEntries(profileIds.map((id) => [id, agentProfiles[id]])),
+        refreshSecrets: secretChanged,
+      });
     }
 
     const event = {
@@ -813,13 +895,17 @@ export function createConfigCenter({
       profilePatch,
       roomProfilePatch,
     };
-    for (const listener of listeners) {
-      try {
-        listener(event);
-      } catch {}
+    if (changed) {
+      for (const listener of listeners) {
+        try {
+          listener(event);
+        } catch {}
+      }
     }
 
     return {
+      changed,
+      refreshAdapters: secretChanged || profileIds.some((id) => id !== 'boss'),
       secrets,
       agentProfiles,
       roomProfiles,

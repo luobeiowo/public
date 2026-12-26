@@ -160,7 +160,6 @@ export function createSettingsRoutes(ctx) {
     tunnelManager,
     restartServer,
     exitOnShutdown,
-    ensureDafeiyuAdapter,
     onSettingsUpdated,
     close,
   } = ctx;
@@ -189,10 +188,7 @@ export function createSettingsRoutes(ctx) {
         sendJson(res, 400, { ok: false, errorCode: 'INVALID_SETTINGS', error: err?.message || String(err) });
         return true;
       }
-      if (updated.secrets?.deepseekApiKey && typeof ensureDafeiyuAdapter === 'function') {
-        ensureDafeiyuAdapter(updated.secrets);
-      }
-      if (typeof onSettingsUpdated === 'function') {
+      if (updated.refreshAdapters && typeof onSettingsUpdated === 'function') {
         await onSettingsUpdated(updated);
       }
       if (updated.workspaceRoot && updated.workspaceRoot !== prevWorkspace) {
@@ -203,9 +199,10 @@ export function createSettingsRoutes(ctx) {
           await grantManager.revokeAll({ reason: 'workspace_switched', actorType: 'human', actorId: 'boss' });
         }
       }
-      broadcastState();
+      if (updated.changed) broadcastState();
       sendJson(res, 200, {
         ok: true,
+        changed: updated.changed,
         settings: updated.publicSettings,
         agentProfiles: updated.agentProfiles,
         roomProfiles: updated.roomProfiles,
@@ -308,9 +305,15 @@ export function createSettingsRoutes(ctx) {
       const activePort = typeof getPort === 'function' ? getPort() : port;
       const bindHost = typeof getBindHost === 'function' ? getBindHost() : '127.0.0.1';
       const lanUrls = [];
-      for (const [name, entries] of Object.entries(os.networkInterfaces())) {
+      let networkInterfaces = {};
+      try {
+        networkInterfaces = os.networkInterfaces() || {};
+      } catch {
+        networkInterfaces = {};
+      }
+      for (const [name, entries] of Object.entries(networkInterfaces)) {
         for (const entry of entries || []) {
-          if (entry.family !== 'IPv4' || entry.internal) continue;
+          if (!entry || entry.family !== 'IPv4' || entry.internal) continue;
           const base = `http://${entry.address}:${activePort}`;
           const info = classifyLanInterface(name, entry.address);
           lanUrls.push({

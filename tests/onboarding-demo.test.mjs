@@ -195,6 +195,10 @@ test('onboarding status and POST /api/onboarding/demo protect auth, prevent over
     JSON.stringify({ deepseekApiKey: 'configured-test-value-not-placeholder' }),
     'utf8'
   );
+  // 密钥不再推断成员，显式提供一份真实的旧 Codex 档案来验证 CLI 可用性。
+  for (const dir of [configuredRoot, configuredNoCodexRoot]) {
+    fs.writeFileSync(path.join(dir, 'agent-profiles.json'), JSON.stringify({ codex: { displayName: '旧版开发成员' } }));
+  }
   const configuredSrv = createIsolatedServer(configuredRoot, { isCodexAvailable: true });
   const configuredNoCodexSrv = createIsolatedServer(configuredNoCodexRoot, { isCodexAvailable: false });
 

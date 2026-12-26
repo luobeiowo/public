@@ -67,8 +67,16 @@ test('Phase 5: custom agentProfiles & roomProfiles persist across server restart
   const roomProfilesPath = path.join(root, 'room-profiles.json');
   const customAgentsPath = path.join(root, 'custom-agents.json');
 
+  // 人设更新只修改已有的名册成员，不应暗中创建成员。
+  const rosterPath = path.join(root, 'roster.json');
+  fs.writeFileSync(rosterPath, JSON.stringify({ version: 1, members: [
+    { id: 'hakimi', displayName: '主控', driver: 'failover' },
+    { id: 'codex', displayName: '开发', driver: 'codex', role: '保留的职责' },
+    { id: 'dafeiyu', displayName: '审查', driver: 'deepseek' },
+  ] }));
   const createSrv = () =>
     createWarroomServer({
+      rosterPath,
       port: 0,
       workspaceRoot: root,
       dbPath,
@@ -148,6 +156,7 @@ test('Phase 5: custom agentProfiles & roomProfiles persist across server restart
     assert.equal(hakimi?.avatar_url, uploadedAvatarUrl);
     assert.equal(codex?.display_name, '银白龙娘');
     assert.equal(codex?.emoji, '🐉');
+    assert.equal(stateRes.data.roster.find(m => m.id === 'codex')?.role, '保留的职责');
     assert.equal(dafeiyu?.display_name, '哦鲸鲸');
     assert.equal(dafeiyu?.emoji, '🐋');
 

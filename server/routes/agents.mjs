@@ -158,7 +158,8 @@ export function createAgentsRoutes(ctx) {
       });
       registry.unregister(id);
       orchestrator.unregisterAdapter(id);
-      rosterService.deleteMember(id);
+      const retireLegacy = configCenter.loadCustomAgents().some((agent) => String(agent?.id || '').trim().toLowerCase() === id);
+      rosterService.deleteMember(id, { retireLegacy });
       try {
         db.prepare('DELETE FROM agents WHERE id = ?').run(id);
       } catch {}

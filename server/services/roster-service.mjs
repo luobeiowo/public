@@ -1,7 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { sanitizeAvatarUrl, validateCustomBaseUrl } from '../config/index.mjs';
+import { hasMeaningfulRunnersConfig } from '../db.mjs';
+import { DEFAULT_AGENT_PROFILES, sanitizeAvatarUrl, validateCustomBaseUrl } from '../config/index.mjs';
 import { writeJsonAtomicSync } from '../core/io-lock.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -30,13 +31,15 @@ export const BROADCAST_ALIASES = Object.freeze({
 const AGENT_ID_RE = /^[a-z][a-z0-9_-]{1,23}$/;
 const SECRET_KEY_RE = /^(api_?key|.*_?apikey|secret|token|password|passwd|authorization|cookie|credential|private_?key)$/i;
 const SHELL_META_RE = /[;&|`$\r\n]/;
-const PLACEHOLDER_KEY_RE = /^(YOUR_|PLACEHOLDER|DUMMY|REDACTED|EXAMPLE)/i;
 
-function isConfiguredApiKey(val) {
-  if (typeof val !== 'string') return false;
-  const trimmed = val.trim();
-  if (!trimmed) return false;
-  return !PLACEHOLDER_KEY_RE.test(trimmed);
+// 只迁移有该成员自身配置证据的历史档案，避免把默认模板当成用户选择。
+export function hasLegacyMemberProfile(id, profile) {
+  const defaults = DEFAULT_AGENT_PROFILES[id];
+  if (!defaults || RESERVED_AGENT_IDS.has(id) || !profile || typeof profile !== 'object') return false;
+  return Object.keys(defaults).some((key) => {
+    const value = typeof profile[key] === 'string' ? profile[key].trim() : '';
+    return value !== '' && value !== defaults[key];
+  });
 }
 
 const DEFAULT_MAX_LEVEL_BY_DRIVER = Object.freeze({
@@ -191,22 +194,21 @@ export function validateRosterMember(raw, { selfPort = 18960 } = {}) {
   };
 }
 
-function buildEmptyRoster() {
-  return { version: 1, updatedAt: nowIso(), members: [] };
-}
-
 /**
  * Data-driven Unified Roster service backed by data/roster.json (never stores API keys).
  */
 export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
   let lkgRoster = { version: 1, updatedAt: null, members: [] };
   let lastMtimeMs = -1;
+  let inactiveTemplate = null;
 
   const persist = (roster) => {
+    const retired = roster.retiredLegacyIds ?? lkgRoster.retiredLegacyIds;
     const next = {
       version: 1,
       updatedAt: nowIso(),
       members: Array.isArray(roster.members) ? roster.members : [],
+      ...(retired?.length ? { retiredLegacyIds: retired } : {}),
     };
     writeJsonAtomicSync(filePath, next);
     lkgRoster = structuredClone(next);
@@ -216,7 +218,7 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
     return structuredClone(next);
   };
 
-  const loadRoster = () => {
+  const loadStoredRoster = () => {
     if (!fs.existsSync(filePath)) {
       return structuredClone(lkgRoster);
     }
@@ -246,6 +248,9 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
         version: 1,
         updatedAt: typeof parsed?.updatedAt === 'string' ? parsed.updatedAt : nowIso(),
         members,
+        ...(Array.isArray(parsed.retiredLegacyIds)
+          ? { retiredLegacyIds: parsed.retiredLegacyIds.filter(id => typeof id === 'string' && AGENT_ID_RE.test(id)) }
+          : {}),
       };
       lastMtimeMs = mtimeMs;
       return structuredClone(lkgRoster);
@@ -260,29 +265,29 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
     }
   };
 
+  // 未配置的 0.1.7 模板仅留作旧档，读、改、增和提及解析使用同一个有效名册。
+  // 重新读盘或成功写盘会替换 lkgRoster，自然解除对旧对象的过滤。
+  const loadRoster = () => {
+    const roster = loadStoredRoster();
+    if (inactiveTemplate === lkgRoster) roster.members = [];
+    return roster;
+  };
+
   const migrateFromLegacyIfNeeded = ({
     profiles = null,
     customAgents = [],
     secrets = {},
     runners = {},
-    legacyExists = false,
     selfPort = 18960,
   } = {}) => {
     if (fs.existsSync(filePath)) {
       return { migrated: false, roster: loadRoster() };
     }
 
-    const hasLegacy =
-      Boolean(legacyExists) ||
-      Boolean(profiles && typeof profiles === 'object' && Object.keys(profiles).some((k) => !RESERVED_AGENT_IDS.has(k))) ||
-      (Array.isArray(customAgents) && customAgents.length > 0) ||
-      isConfiguredApiKey(secrets?.deepseekApiKey);
-
-    if (!hasLegacy) {
-      const empty = persist(buildEmptyRoster());
-      return { migrated: true, roster: empty };
-    }
-
+    const hasRunner = (id) => id === 'hakimi'
+      ? runners?.hakimi?.enabled === true || Boolean(String(runners?.hakimi?.command || '').trim())
+      : hasMeaningfulRunnersConfig({ [id]: runners?.[id] });
+    const hasEvidence = (id) => hasLegacyMemberProfile(id, profiles?.[id]) || hasRunner(id);
     const members = [];
     const seen = new Set();
     const pushIfValid = (raw) => {
@@ -296,7 +301,7 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
     };
 
     const hakimiProf = profiles?.hakimi || {};
-    pushIfValid({
+    if (hasEvidence('hakimi')) pushIfValid({
       id: 'hakimi',
       displayName: hakimiProf.displayName || '哈基米 (Antigravity)',
       emoji: hakimiProf.emoji || '🐱',
@@ -306,14 +311,14 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
       driver: 'failover',
       model: 'antigravity-mcp',
       maxGrantLevel: 'L3',
-      enabled: true,
+      enabled: !hasRunner('hakimi') || runners.hakimi.enabled !== false,
       autoJoinAutonomous: true,
       avatarUrl: hakimiProf.avatarUrl || '',
       failover: { primary: 'antigravity', fallbackOrder: ['codex', 'deepseek', 'openai-compat'] },
     });
 
     const codexProf = profiles?.codex || {};
-    pushIfValid({
+    if (hasEvidence('codex')) pushIfValid({
       id: 'codex',
       displayName: codexProf.displayName || 'Codex++',
       emoji: codexProf.emoji || '🤖',
@@ -323,13 +328,13 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
       driver: 'codex',
       model: 'gpt-6-luna',
       maxGrantLevel: 'L2',
-      enabled: true,
+      enabled: !hasRunner('codex') || runners.codex.enabled !== false,
       autoJoinAutonomous: true,
       avatarUrl: codexProf.avatarUrl || '',
     });
 
     const dafeiyuProf = profiles?.dafeiyu || {};
-    pushIfValid({
+    if (hasEvidence('dafeiyu')) pushIfValid({
       id: 'dafeiyu',
       displayName: dafeiyuProf.displayName || '大肥鱼 (DSH)',
       emoji: dafeiyuProf.emoji || '🐟',
@@ -339,7 +344,7 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
       driver: 'deepseek',
       model: secrets?.deepseekModel || 'deepseek-chat',
       maxGrantLevel: 'L2',
-      enabled: Boolean(secrets?.deepseekApiKey || runners?.dafeiyu?.enabled || profiles?.dafeiyu),
+      enabled: !hasRunner('dafeiyu') || runners.dafeiyu.enabled !== false,
       autoJoinAutonomous: true,
       avatarUrl: dafeiyuProf.avatarUrl || '',
     });
@@ -403,7 +408,7 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
     return structuredClone(clean);
   };
 
-  const deleteMember = (id) => {
+  const deleteMember = (id, { retireLegacy = false } = {}) => {
     const key = String(id || '').trim().toLowerCase();
     const roster = loadRoster();
     const idx = roster.members.findIndex((m) => m.id === key);
@@ -411,7 +416,11 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
       throw makeError(`成员 ${key} 不存在`, 'MEMBER_NOT_FOUND', 404);
     }
     const [deleted] = roster.members.splice(idx, 1);
-    persist({ members: roster.members });
+    // 同一次原子写入记录删除意图。旧版 custom-agents.json 保留为只读迁移来源。
+    if (retireLegacy) {
+      roster.retiredLegacyIds = [...new Set([...(roster.retiredLegacyIds || []), key])];
+    }
+    persist(roster);
     return { ok: true, id: key, deleted: structuredClone(deleted) };
   };
 
@@ -469,6 +478,8 @@ export function createRosterService({ filePath = DEFAULT_ROSTER_PATH } = {}) {
   return {
     filePath,
     loadRoster,
+    loadStoredRoster,
+    setInactiveTemplate: (inactive) => { inactiveTemplate = inactive ? lkgRoster : null; },
     migrateFromLegacyIfNeeded,
     listMembers,
     getMember,

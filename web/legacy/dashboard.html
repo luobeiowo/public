@@ -583,7 +583,7 @@
         <input id="cfgOpenaiKey" type="password" placeholder="sk-...（留空表示不修改）" />
       </div>
       <div>
-        <label>本地代理地址（用于直连外部接口，默认 http://127.0.0.1:7890）</label>
+        <label>本地代理地址（留空不使用代理）</label>
         <input id="cfgProxyUrl" placeholder="http://127.0.0.1:7890" />
       </div>
       <div class="row" style="justify-content:flex-end;">
@@ -916,8 +916,14 @@
       fetchState();
     });
 
+    const LEGACY_DEMO_PLACEHOLDER = '离线演示模式：旧版页面为只读状态，请切回新版页面 (/) 操作';
+
+    function isLegacyDemoMode() {
+      return Boolean(latestState?.onboarding?.demoMode || latestState?.runtime?.contextMode === 'demo');
+    }
+
     function renderLegacyDemoBanner() {
-      const isDemo = Boolean(latestState?.onboarding?.demoMode || latestState?.runtime?.contextMode === 'demo');
+      const isDemo = isLegacyDemoMode();
       const isForced = Boolean(latestState?.onboarding?.forcedDemo || latestState?.runtime?.forcedDemo);
       let banner = document.getElementById('legacyDemoBanner');
       if (isDemo) {
@@ -936,7 +942,24 @@
       const postInput = document.getElementById('postContent');
       if (postInput) {
         postInput.disabled = isDemo;
-        if (isDemo) postInput.placeholder = '离线演示模式：旧版页面为只读状态，请切回新版页面 (/) 操作';
+        if (isDemo) {
+          if (postInput.dataset.demoActive !== '1') {
+            if (postInput.placeholder && postInput.placeholder !== LEGACY_DEMO_PLACEHOLDER) {
+              postInput.dataset.savedPlaceholder = postInput.placeholder;
+            }
+            postInput.dataset.demoActive = '1';
+          }
+          postInput.placeholder = LEGACY_DEMO_PLACEHOLDER;
+        } else if (postInput.dataset.demoActive === '1' || postInput.placeholder === LEGACY_DEMO_PLACEHOLDER) {
+          const restored = postInput.dataset.savedPlaceholder;
+          delete postInput.dataset.demoActive;
+          delete postInput.dataset.savedPlaceholder;
+          if (restored && restored !== LEGACY_DEMO_PLACEHOLDER) {
+            postInput.placeholder = restored;
+          } else {
+            updateComposerPlaceholder();
+          }
+        }
       }
     }
 
@@ -1617,20 +1640,23 @@
       routeEl.style.display = chatMode === 'autonomous' ? 'none' : 'inline-block';
 
       const box = document.getElementById('postContent');
+      let nextPlaceholder;
       if (sender !== 'boss') {
-        box.placeholder = '以当前所选成员身份发言（不会自动触发其他成员唤醒），Ctrl+Enter 发送...';
+        nextPlaceholder = '以当前所选成员身份发言（不会自动触发其他成员唤醒），Ctrl+Enter 发送...';
+      } else if (chatMode === 'autonomous') {
+        nextPlaceholder = '自由群聊接龙（支持 /grant /revoke /approve /reject /review /r /stop 与 @成员），Ctrl+Enter 发送...';
+      } else if (route === 'none') {
+        nextPlaceholder = '输入消息...（当前为仅记录模式，只有写了 @xxx 才会唤醒），Ctrl+Enter 发送...';
+      } else {
+        const label = ROUTE_LABELS[route] || '🐱 哈基米';
+        nextPlaceholder = `输入消息...（未 @ 时默认由 ${label} 回复；也可直接 @哈基米 / @codex / @全体），Ctrl+Enter 发送...`;
+      }
+      if (isLegacyDemoMode()) {
+        box.dataset.savedPlaceholder = nextPlaceholder;
+        box.placeholder = LEGACY_DEMO_PLACEHOLDER;
         return;
       }
-      if (chatMode === 'autonomous') {
-        box.placeholder = '自由群聊接龙（支持 /grant /revoke /approve /reject /review /r /stop 与 @成员），Ctrl+Enter 发送...';
-        return;
-      }
-      if (route === 'none') {
-        box.placeholder = '输入消息...（当前为仅记录模式，只有写了 @xxx 才会唤醒），Ctrl+Enter 发送...';
-        return;
-      }
-      const label = ROUTE_LABELS[route] || '🐱 哈基米';
-      box.placeholder = `输入消息...（未 @ 时默认由 ${label} 回复；也可直接 @哈基米 / @codex / @全体），Ctrl+Enter 发送...`;
+      box.placeholder = nextPlaceholder;
     }
 
     function initDefaultRoute() {
@@ -2105,7 +2131,8 @@
       const s = latestState.settings || {};
       document.getElementById('channelSummary').textContent =
         `当前模型：🐱 哈基米=${s.hakimi?.model || 'antigravity-mcp'} | 🐟 大肥鱼=${s.dafeiyu?.model || 'deepseek-chat'} | 🤖 Codex=${s.codex?.fastEnabled ? s.codex.model : (s.codex?.cliModel || 'gpt-6-luna')}`;
-      document.getElementById('cfgProxyUrl').value = s.proxyUrl || 'http://127.0.0.1:7890';
+      const proxy = document.getElementById('cfgProxyUrl');
+      proxy.value = proxy.defaultValue = s.proxyUrl || '';
       document.getElementById('settingsModal').style.display = 'flex';
     }
 
@@ -2114,22 +2141,26 @@
     }
 
     async function saveSettings() {
-      const payload = {
-        proxyUrl: document.getElementById('cfgProxyUrl').value.trim(),
-      };
+      const payload = {};
+      const proxy = document.getElementById('cfgProxyUrl');
+      if (proxy.value.trim() !== proxy.defaultValue) payload.proxyUrl = proxy.value.trim();
       const ds = document.getElementById('cfgDeepseekKey').value.trim();
       const oa = document.getElementById('cfgOpenaiKey').value.trim();
       if (ds) payload.deepseekApiKey = ds;
       if (oa) payload.openaiApiKey = oa;
-      await fetch('/api/settings', {
+      if (!Object.keys(payload).length) return showToast('没有需要保存的更改。');
+      const response = await fetch('/api/settings', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
+      const result = await response.json();
+      if (!response.ok || !result.ok) return showToast(result.error || '设置保存失败。');
+      if (result.settings) latestState.settings = result.settings;
       document.getElementById('cfgDeepseekKey').value = '';
       document.getElementById('cfgOpenaiKey').value = '';
       closeSettings();
-      showToast('极速直连设置已保存！');
+      showToast(result.changed ? '极速直连设置已保存！' : '没有需要保存的更改。');
     }
 
     async function copyHakimiWakeHint() {

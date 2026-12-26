@@ -1,11 +1,12 @@
 import test from 'node:test';
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { buildCodexEnv, createCodexAdapter } from '../server/adapters/codex-adapter.mjs';
-import { createDeepSeekAdapter } from '../server/adapters/deepseek-adapter.mjs';
+import { createDeepSeekAdapter, getJsonHttps, postJsonHttps } from '../server/adapters/deepseek-adapter.mjs';
 import { buildProxyConfig, createConfigCenter } from '../server/config/index.mjs';
 import { createWarroomServer } from '../server/web-bridge.mjs';
 
@@ -56,6 +57,48 @@ function makeTempRoot(prefix) {
   return { root, memoryDir, outputDir, runtimeDir };
 }
 
+test('explicit proxy carries GET and POST inside CONNECT, while noProxy keeps direct traffic', async () => {
+  const seen = [];
+  const proxy = http.createServer((req, res) => {
+    res.setHeader('Connection', 'close');
+    res.end(JSON.stringify({ direct: true }));
+  });
+  const tunnels = new Set();
+  proxy.on('connect', (req, socket) => {
+    tunnels.add(socket);
+    socket.on('close', () => tunnels.delete(socket));
+    socket.on('error', () => socket.destroy());
+    socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+    socket.once('data', bytes => {
+      if (bytes[0] === 0x16) {
+        seen.push('TLS');
+        socket.destroy(); // 仅确认握手抵达隧道，不需要外部服务或信任测试证书。
+        return;
+      }
+      seen.push(bytes.toString().split(' ')[0]);
+      socket.end('HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\n{}');
+    });
+  });
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));
+  try {
+    const url = 'http://127.0.0.1:' + proxy.address().port;
+    const options = { proxyConfig: buildProxyConfig({ proxyUrl: url }, { noProxy: 'localhost' }), timeoutMs: 2000 };
+    const direct = { proxyConfig: buildProxyConfig({ proxyUrl: url }) };
+    assert.equal((await getJsonHttps(url, {}, direct)).json.direct, true);
+    assert.equal((await postJsonHttps(url, {}, {}, direct)).json.direct, true);
+    assert.deepEqual(seen, []);
+    assert.deepEqual((await postJsonHttps(url, {}, {}, options)).json, {});
+    assert.deepEqual((await getJsonHttps(url, {}, options)).json, {});
+    const secure = url.replace('http:', 'https:');
+    await assert.rejects(getJsonHttps(secure, {}, options));
+    await assert.rejects(postJsonHttps(secure, {}, {}, options));
+    assert.deepEqual(seen, ['POST', 'GET', 'TLS', 'TLS']);
+  } finally {
+    for (const socket of tunnels) socket.destroy();
+    await new Promise(resolve => proxy.close(resolve));
+  }
+});
+
 test('Phase 2: ConfigCenter secrets, proxyConfig builder, agentProfiles, and onChange', () => {
   const { root } = makeTempRoot('warroom-p2-cfg-');
   try {
@@ -105,6 +148,109 @@ test('Phase 2: ConfigCenter secrets, proxyConfig builder, agentProfiles, and onC
     unsub();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('settings: no-op saves leave disk alone, updates never seed members, explicit proxy can be cleared', async () => {
+  const root = createFixtureDir('warroom-settings-diff-');
+  const start = () => createWarroomServer({ host: '127.0.0.1', port: 0, dataDir: root, workspaceRoot: root, isCodexAvailable: false });
+  let srv = start();
+  try {
+    const { url } = await srv.start();
+    const post = async (body) => {
+      const res = await httpJson(url + '/api/settings', { method: 'POST', body });
+      assert.equal(res.statusCode, 200);
+      return res.data;
+    };
+    const { settings: s } = (await httpJson(url + '/api/settings')).data;
+    const emptyRoster = fs.readFileSync(path.join(root, 'roster.json'), 'utf8');
+    assert.equal((await post({})).changed, false);
+    assert.equal((await post({
+      agentProfiles: s.agentProfiles, roomProfiles: s.roomProfiles, workspaceRoot: s.workspaceRoot,
+      deepseekModel: s.dafeiyu.model, openaiModel: s.codex.model, openaiBaseUrl: s.codex.baseUrl,
+      geminiModel: s.gemini.model, geminiSearchGrounding: s.gemini.searchGrounding, proxyUrl: '',
+    })).changed, false);
+    for (const name of ['agent-profiles.json', 'room-profiles.json', 'workspace-config.json', 'secrets.local.json']) {
+      assert.equal(fs.existsSync(path.join(root, name)), false, name);
+    }
+    const boss = { displayName: '测试用户' };
+    assert.equal((await post({ agentProfiles: { boss } })).changed, true);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'agent-profiles.json'))), { boss });
+    assert.equal(fs.existsSync(path.join(root, 'secrets.local.json')), false);
+    assert.equal((await post({ agentProfiles: { boss } })).changed, false);
+    const proxyUrl = 'http://127.0.0.1:7890';
+    const secrets = path.join(root, 'secrets.local.json');
+    assert.equal((await post({ proxyUrl })).settings.proxyUrl, proxyUrl);
+    const badProxy = await httpJson(url + '/api/settings', { method: 'POST', body: { proxyUrl: 'invalid-url' } });
+    assert.equal(badProxy.statusCode, 400);
+    assert.equal(JSON.parse(fs.readFileSync(secrets)).proxyUrl, proxyUrl);
+    fs.utimesSync(secrets, 1000, 1000);
+    const before = fs.statSync(secrets).mtimeMs;
+    assert.equal((await post({ proxyUrl })).changed, false);
+    assert.equal(fs.statSync(secrets).mtimeMs, before);
+    assert.equal((await post({ proxyUrl: '' })).settings.proxyUrl, '');
+    assert.equal((await post({ deepseekApiKey: 'test-only-config-key' })).changed, true);
+    assert.equal((await post({ deepseekApiKey: '   ' })).changed, false);
+    const invalid = await httpJson(url + '/api/settings', {
+      method: 'POST', body: { deepseekApiKey: 'YOUR_API_KEY_HERE', proxyUrl },
+    });
+    assert.equal(invalid.statusCode, 400);
+    assert.deepEqual(JSON.parse(fs.readFileSync(secrets)), { deepseekApiKey: 'test-only-config-key' });
+    const check = async (base) => {
+      const { data } = await httpJson(base + '/api/state');
+      assert.equal(data.onboarding.hasAnyApiKey, true);
+      assert.equal(data.onboarding.needsSetup, true);
+      assert.equal(data.settings.proxyUrl, '');
+      assert.deepEqual(data.kernel.adapterRoster, []);
+      assert.equal(fs.readFileSync(path.join(root, 'roster.json'), 'utf8'), emptyRoster);
+    };
+    await check(url);
+    await srv.close();
+    srv = start();
+    await check((await srv.start()).url);
+  } finally {
+    await srv.close();
+    removeFixtureDir(root);
+  }
+});
+
+test('disabling and removing the last imported member survives restarts without changing the legacy archive', async () => {
+  const root = createFixtureDir('warroom-custom-retired-');
+  const legacy = path.join(root, 'custom-agents.json');
+  const original = JSON.stringify([{ id: 'former', displayName: '历史成员', type: 'openai-compat',
+    model: 'test', baseUrl: 'http://127.0.0.1:11434/v1', enabled: true }]);
+  fs.writeFileSync(legacy, original);
+  const make = () => createWarroomServer({ host: '127.0.0.1', port: 0, workspaceRoot: root, dataDir: root });
+  let srv = make();
+  try {
+    const { url } = await srv.start();
+    assert.deepEqual(srv.rosterService.getCallableIds(), ['former']);
+    const disable = await httpJson(url + '/api/roster/former', { method: 'PATCH', body: { enabled: false } });
+    assert.equal(disable.statusCode, 200);
+    await srv.close();
+    srv = make();
+    const second = await srv.start();
+    const disabled = srv.getFullState();
+    assert.equal(disabled.roster[0].enabled, false);
+    assert.deepEqual(disabled.kernel.adapterRoster, []);
+    assert.equal(disabled.settings.customAgents[0].enabled, false);
+    assert.equal(fs.readFileSync(legacy, 'utf8'), original);
+    assert.equal((await httpJson(second.url + '/api/roster/former', { method: 'DELETE' })).statusCode, 200);
+    const check = () => {
+      const state = srv.getFullState();
+      assert.equal(state.onboarding.needsSetup, true);
+      assert.deepEqual(state.settings.customAgents, []);
+      assert.deepEqual(state.kernel.adapterRoster, []);
+      assert.equal(fs.readFileSync(legacy, 'utf8'), original);
+    };
+    check();
+    await srv.close();
+    srv = make();
+    await srv.start();
+    check();
+  } finally {
+    await srv.close();
+    removeFixtureDir(root);
   }
 });
 

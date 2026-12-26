@@ -117,6 +117,53 @@ function buildDefault017AutoRoster() {
   };
 }
 
+test('0.1.7 inactive roster stays inactive after a key-only save and restart, without hiding preconfigured teams', async () => {
+  const root = makeTempDir('warroom-017-key-only-');
+  const raw = JSON.stringify(buildDefault017AutoRoster());
+  const key = { deepseekApiKey: 'test-only-deepseek-017' };
+  const start = (dataDir) => createWarroomServer({ host: '127.0.0.1', port: 0, dataDir, workspaceRoot: root, isCodexAvailable: false });
+  let srv;
+  try {
+    const file = path.join(root, 'roster.json');
+    fs.writeFileSync(file, raw);
+    srv = start(root);
+    const { url } = await srv.start();
+    assert.equal(srv.getFullState().onboarding.needsSetup, true);
+    assert.equal((await httpJson(url + '/api/settings', { method: 'POST', body: key })).statusCode, 200);
+    const check = async (base) => {
+      const state = srv.getFullState();
+      assert.equal(state.onboarding.hasAnyApiKey, true);
+      assert.equal(state.onboarding.needsSetup, true);
+      assert.deepEqual(state.agents.map(a => a.id), ['boss']);
+      assert.deepEqual(state.roster, []);
+      assert.deepEqual((await httpJson(base + '/api/roster')).json.roster, []);
+      assert.equal(fs.readFileSync(file, 'utf8'), raw);
+    };
+    await check(url);
+    await srv.close();
+    srv = start(root);
+    const next = await srv.start();
+    await check(next.url);
+    const add = await httpJson(next.url + '/api/roster', {
+      method: 'POST', body: { id: 'codex', displayName: '自己添加的成员', driver: 'codex' },
+    });
+    assert.ok([200, 201].includes(add.statusCode), add.raw);
+    assert.deepEqual(srv.getFullState().roster.map(m => m.id), ['codex']);
+    await srv.close();
+    const configured = path.join(root, 'configured');
+    fs.mkdirSync(configured);
+    fs.writeFileSync(path.join(configured, 'roster.json'), raw);
+    fs.writeFileSync(path.join(configured, 'secrets.local.json'), JSON.stringify(key));
+    srv = start(configured);
+    await srv.start();
+    assert.equal(srv.getFullState().roster.length, 3);
+    assert.equal(srv.getFullState().onboarding.needsSetup, false);
+  } finally {
+    await srv?.close();
+    removeFixtureDir(root);
+  }
+});
+
 test('0.1.8 Step 2A: cold-start on default db path does not write runners.json, keeps needsSetup: true, and exposes no phantom sidebar agents', async () => {
   const dataDir = makeTempDir('warroom-018-coldstart-');
   const dbPath = path.join(dataDir, 'warroom.db');

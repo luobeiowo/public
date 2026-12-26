@@ -6,6 +6,7 @@ import type { OnboardingState } from '../types/warroom'
 
 interface OnboardingBannerProps {
   onboarding?: OnboardingState
+  demoMode?: boolean
   forcedDemo?: boolean
   onOpenSettings: () => void
   onRefresh: () => Promise<void>
@@ -22,7 +23,7 @@ function readDismissedFlag(key: string): boolean {
   }
 }
 
-export function OnboardingBanner({ onboarding, forcedDemo, onOpenSettings, onRefresh }: OnboardingBannerProps) {
+export function OnboardingBanner({ onboarding, demoMode, forcedDemo, onOpenSettings, onRefresh }: OnboardingBannerProps) {
   const [setupDismissed, setSetupDismissed] = useState<boolean>(() => readDismissedFlag(DISMISS_SETUP_KEY))
   const [issueDismissed, setIssueDismissed] = useState<boolean>(() => readDismissedFlag(DISMISS_ISSUE_KEY))
   const [activating, setActivating] = useState(false)
@@ -36,6 +37,7 @@ export function OnboardingBanner({ onboarding, forcedDemo, onOpenSettings, onRef
   }
 
   const isForcedDemo = Boolean(forcedDemo || onboarding.forcedDemo)
+  const isDemoMode = Boolean(demoMode || onboarding.demoMode || isForcedDemo)
 
   function persistDismiss(key: string, setter: (v: boolean) => void) {
     try {
@@ -46,7 +48,17 @@ export function OnboardingBanner({ onboarding, forcedDemo, onOpenSettings, onRef
     setter(true)
   }
 
+  function clearDismiss(key: string, setter: (v: boolean) => void) {
+    try {
+      window.sessionStorage.removeItem(key)
+    } catch {
+      // sessionStorage 不可用时仅在当前组件状态恢复
+    }
+    setter(false)
+  }
+
   async function handleEnableDemo() {
+    if (isForcedDemo || isDemoMode) return
     if (
       onboarding &&
       !onboarding.needsSetup &&
@@ -99,7 +111,7 @@ export function OnboardingBanner({ onboarding, forcedDemo, onOpenSettings, onRef
     }
   }
 
-  if (onboarding.demoMode) {
+  if (isDemoMode) {
     return (
       <section className="shrink-0 bg-emerald-50/95 border-b border-emerald-200/80 px-4 py-2.5 text-stone-800">
         <div className="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-2.5">
@@ -141,73 +153,143 @@ export function OnboardingBanner({ onboarding, forcedDemo, onOpenSettings, onRef
     )
   }
 
-  if (!onboarding.needsSetup && onboarding.configIssue) {
-    if (issueDismissed) return null
+  if (!onboarding.needsSetup && onboarding.configIssue && !issueDismissed) {
     const missing = onboarding.missingConfigMembers ?? []
     const noUsable = onboarding.hasUsableMember === false
     return (
       <section className="shrink-0 bg-sky-50/95 border-b border-sky-200/80 px-4 py-2.5 text-stone-800">
-        <div className="max-w-6xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-          <div className="flex items-start gap-2 min-w-0">
-            <AlertTriangle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
-            <div className="min-w-0 space-y-1">
-              <div className="text-xs font-semibold text-sky-950">
-                {noUsable
-                  ? '已配置的团队成员缺少必要凭据或本地运行环境'
-                  : '部分已启用成员缺少必要配置（其余可用成员可正常运行）'}
-              </div>
-              {missing.length > 0 ? (
-                <div className="flex flex-wrap gap-1.5">
-                  {missing.map((m) => (
-                    <span
-                      key={m.id}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-sky-200/90 text-[11px] text-stone-700"
-                    >
-                      <span className="font-medium text-stone-900">{m.displayName}</span>
-                      <span className="text-stone-400">({m.driver})</span>
-                      <span className="text-sky-700">：{m.hint}</span>
-                    </span>
-                  ))}
+        <div className="max-w-6xl mx-auto flex flex-col gap-2">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            <div className="flex items-start gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-sky-600 shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-1">
+                <div className="text-xs font-semibold text-sky-950">
+                  {noUsable
+                    ? '已配置的团队成员缺少必要凭据或本地运行环境'
+                    : '部分已启用成员缺少必要配置（其余可用成员可正常运行）'}
                 </div>
-              ) : (
-                <p className="text-[11px] text-sky-900/80">
-                  当前名册中的所有成员均已停用，请在设置中启用至少一位成员。
-                </p>
-              )}
+                {missing.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {missing.map((m) => (
+                      <span
+                        key={m.id}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white border border-sky-200/90 text-[11px] text-stone-700"
+                      >
+                        <span className="font-medium text-stone-900">{m.displayName}</span>
+                        <span className="text-stone-400">({m.driver})</span>
+                        <span className="text-sky-700">：{m.hint}</span>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[11px] text-sky-900/80">
+                    当前名册中的所有成员均已停用，请在设置中启用至少一位成员。
+                  </p>
+                )}
+              </div>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => void handleEnableDemo()}
+                className="px-2.5 py-1 rounded-lg border border-sky-300/80 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium cursor-pointer disabled:opacity-50 transition"
+              >
+                {activating ? '切换中...' : '离线 Demo 体验'}
+              </button>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer transition"
+              >
+                前往设置补全配置
+              </button>
+              <button
+                type="button"
+                onClick={() => persistDismiss(DISMISS_ISSUE_KEY, setIssueDismissed)}
+                className="px-2 py-1 rounded-lg border border-sky-200 bg-white/80 hover:bg-white text-[11px] text-sky-900 flex items-center gap-1 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+                <span>本会话隐藏</span>
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              disabled={activating}
-              onClick={() => void handleEnableDemo()}
-              className="px-2.5 py-1 rounded-lg border border-sky-300/80 bg-white hover:bg-sky-50 text-sky-900 text-xs font-medium cursor-pointer disabled:opacity-50 transition"
+          {notice && (
+            <div
+              className={`px-3 py-1.5 rounded-lg text-xs border ${
+                notice.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}
             >
-              {activating ? '切换中...' : '离线 Demo 体验'}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenSettings}
-              className="px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white text-xs font-medium cursor-pointer transition"
-            >
-              前往设置补全配置
-            </button>
-            <button
-              type="button"
-              onClick={() => persistDismiss(DISMISS_ISSUE_KEY, setIssueDismissed)}
-              className="px-2 py-1 rounded-lg border border-sky-200 bg-white/80 hover:bg-white text-[11px] text-sky-900 flex items-center gap-1 cursor-pointer"
-            >
-              <X className="w-3.5 h-3.5" />
-              <span>本会话隐藏</span>
-            </button>
-          </div>
+              {notice.text}
+            </div>
+          )}
         </div>
       </section>
     )
   }
 
   if (!onboarding.needsSetup || setupDismissed) {
-    return null
+    const compactHint =
+      onboarding.needsSetup && setupDismissed
+        ? '首次启动向导已收起，仍可直接体验离线 Demo'
+        : onboarding.configIssue && issueDismissed
+          ? '配置提醒已隐藏，仍可体验离线 Demo'
+          : '离线体验不影响当前团队，退出后清空演示内容'
+
+    return (
+      <section className="shrink-0 bg-stone-50/95 border-b border-stone-200/80 px-4 py-1.5 text-stone-700">
+        <div className="max-w-6xl mx-auto flex flex-col gap-1">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+              <span className="text-[11px] text-stone-600 truncate">{compactHint}</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {onboarding.needsSetup && setupDismissed && (
+                <button
+                  type="button"
+                  onClick={() => clearDismiss(DISMISS_SETUP_KEY, setSetupDismissed)}
+                  className="px-2 py-0.5 rounded-md border border-stone-200 bg-white hover:bg-stone-100 text-[11px] text-stone-600 cursor-pointer transition"
+                >
+                  展开向导
+                </button>
+              )}
+              {!onboarding.needsSetup && onboarding.configIssue && issueDismissed && (
+                <button
+                  type="button"
+                  onClick={() => clearDismiss(DISMISS_ISSUE_KEY, setIssueDismissed)}
+                  className="px-2 py-0.5 rounded-md border border-stone-200 bg-white hover:bg-stone-100 text-[11px] text-stone-600 cursor-pointer transition"
+                >
+                  查看配置提醒
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={activating}
+                onClick={() => void handleEnableDemo()}
+                className="px-2.5 py-0.5 rounded-md border border-emerald-300/80 bg-white hover:bg-emerald-50 text-emerald-800 text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 transition"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>{activating ? '切换中...' : '离线 Demo 体验'}</span>
+              </button>
+            </div>
+          </div>
+          {notice && (
+            <div
+              className={`px-2.5 py-1 rounded-lg text-[11px] border ${
+                notice.ok
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-rose-50 border-rose-200 text-rose-700'
+              }`}
+            >
+              {notice.text}
+            </div>
+          )}
+        </div>
+      </section>
+    )
   }
 
   function handleDismiss() {

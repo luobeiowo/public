@@ -62,6 +62,51 @@ test('Phase 7 (Remote): GET /api/remote-info returns sorted interfaces, port, en
   }
 });
 
+test('Phase 7 (Remote): GET /api/remote-info degrades lanUrls to empty when os.networkInterfaces throws while preserving auth', async () => {
+  const dirs = makeTempRoot('warroom-p7-nic-err-');
+  const srv = createTestServer(dirs);
+  const origNetworkInterfaces = os.networkInterfaces;
+  try {
+    const info = await srv.start();
+    os.networkInterfaces = () => {
+      const err = new Error('uv_interface_addresses returned Unknown system error 13');
+      err.code = 'ERR_SYSTEM_ERROR';
+      throw err;
+    };
+
+    const unauthRemote = await fetch(`${info.url}/api/remote-info`, {
+      headers: { 'X-Forwarded-For': '192.168.1.88' },
+    });
+    assert.equal(unauthRemote.status, 401);
+
+    const localRes = await fetch(`${info.url}/api/remote-info`);
+    assert.equal(localRes.status, 200);
+    const data = await localRes.json();
+    assert.equal(data.ok, true);
+    assert.equal(data.enabled, true);
+    assert.equal(data.port, info.port);
+    assert.equal(data.isLocalClient, true);
+    assert.match(String(data.token || ''), /^[a-f0-9]{32}$/);
+    assert.deepEqual(data.lanUrls, []);
+
+    const authedRemote = await fetch(`${info.url}/api/remote-info`, {
+      headers: {
+        'X-Forwarded-For': '192.168.1.88',
+        Cookie: `warroom_token=${data.token}`,
+      },
+    });
+    assert.equal(authedRemote.status, 200);
+    const remoteData = await authedRemote.json();
+    assert.equal(remoteData.ok, true);
+    assert.equal(remoteData.isLocalClient, false);
+    assert.deepEqual(remoteData.lanUrls, []);
+  } finally {
+    os.networkInterfaces = origNetworkInterfaces;
+    await srv.close();
+    fs.rmSync(dirs.root, { recursive: true, force: true });
+  }
+});
+
 test('Phase 7 (Remote): login page, POST login, rate limiting, and stale human_token self-healing', async () => {
   const dirs = makeTempRoot('warroom-p7-auth-');
   const srv = createTestServer(dirs);

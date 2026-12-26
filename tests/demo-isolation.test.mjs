@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 import { DEFAULT_AGENT_PROFILES } from '../server/config/index.mjs';
 import { createDemoRuntime } from '../server/services/demo-runtime.mjs';
 import { createWarroomServer } from '../server/web-bridge.mjs';
@@ -1232,7 +1233,7 @@ test('D10: forced WARROOM_DEMO_MODE avoids touching real storage, manual driver=
   }
 });
 
-test('D11: 10 consecutive enter/exit Demo cycles leave zero leaked resources and real member responds exactly once after final exit', async () => {
+test('D11: 10 Demo cycles close each database, release controllers and leave a single real responder', async (t) => {
   const root = makeFixture('demo-iso-d11-');
   const dataDir = path.join(root, 'data');
   fs.mkdirSync(dataDir, { recursive: true });
@@ -1257,7 +1258,12 @@ test('D11: 10 consecutive enter/exit Demo cycles leave zero leaked resources and
     'utf8'
   );
 
-  const srv = buildIsolatedServer(root);
+  const mountedDemoAdapters = [];
+  const srv = buildIsolatedServer(root, {
+    onBeforeMountDemoMember: ({ adapter }) => {
+      mountedDemoAdapters.push(adapter);
+    },
+  });
   let realCalls = 0;
   const seenContexts = [];
 
@@ -1276,13 +1282,21 @@ test('D11: 10 consecutive enter/exit Demo cycles leave zero leaked resources and
     };
 
     const sqlBefore = snapshotSqlTables(srv.db);
+    const initialState = srv.getFullState();
+    // 正常模式可保留 MCP 待命适配器。比较进入前的实际基线，避免写死其身份。
+    const initialRegistryIds = srv.registry.list().map((a) => a.agentId).sort();
+    const close = t.mock.method(DatabaseSync.prototype, 'close');
+    const filesBefore = listDirFilesRecursive(root);
     const seenDemoCtxIds = new Set();
+    const seenRealCtxIds = new Set([initialState.runtime.contextId]);
+    let lastExitedDemoCtxId = '';
 
     for (let i = 0; i < 10; i++) {
       const enter = await httpJson(`${info.url}/api/onboarding/demo`, { method: 'POST', body: {} });
       assert.equal(enter.statusCode, 200);
       assert.equal(seenDemoCtxIds.has(enter.json.contextId), false, 'Each Demo cycle must get a fresh contextId');
       seenDemoCtxIds.add(enter.json.contextId);
+      lastExitedDemoCtxId = enter.json.contextId;
 
       const post = await httpJson(`${info.url}/api/post`, {
         method: 'POST',
@@ -1293,10 +1307,60 @@ test('D11: 10 consecutive enter/exit Demo cycles leave zero leaked resources and
 
       const exit = await httpJson(`${info.url}/api/onboarding/demo/exit`, { method: 'POST', body: {} });
       assert.equal(exit.statusCode, 200);
+      assert.equal(exit.json.demoMode, false);
+      assert.equal(exit.json.alreadyReal, false);
+      assert.equal(close.mock.callCount(), i + 1, 'Each Demo session must close its own database');
+      const closed = close.mock.calls[i];
+      assert.notEqual(closed.this, srv.db);
+      assert.equal(closed.error, undefined);
+      assert.equal(new Set(close.mock.calls.map((call) => call.this)).size, i + 1);
+
+      assert.equal(mountedDemoAdapters.length, (i + 1) * 3, `Cycle ${i} must mount exactly 3 Demo adapters`);
+      for (const ad of mountedDemoAdapters) {
+        assert.equal(ad.activeControllers.size, 0, 'Exited Demo adapter must have zero surviving AbortControllers');
+      }
+
+      const postExitState = srv.getFullState();
+      assert.equal(postExitState.runtime.contextMode, 'real');
+      assert.equal(Boolean(postExitState.runtime.degradedReadOnly), false, 'Demo dispose must drain without entering degradedReadOnly');
+      assert.equal(postExitState.onboarding.demoMode, false);
+      assert.deepEqual(postExitState.inflight, []);
+      assert.equal(seenRealCtxIds.has(postExitState.runtime.contextId), false, 'Each Demo exit must rotate real contextId');
+      assert.equal(seenDemoCtxIds.has(postExitState.runtime.contextId), false);
+      seenRealCtxIds.add(postExitState.runtime.contextId);
+
+      assert.deepEqual(
+        srv.registry.list().map((a) => a.agentId).sort(),
+        initialRegistryIds,
+        'Real adapter registry must not accumulate Demo adapters'
+      );
+      assert.deepEqual(
+        srv.orchestrator.listAdapters().map((a) => a.agentId),
+        ['steady_real'],
+        'Real orchestrator must not accumulate Demo adapters'
+      );
+      assert.equal(srv.stateMachine.listInvocations({ activeOnly: true }).length, 0);
+      assert.equal(srv.grantManager.hasActiveProcesses(), false);
+      assert.deepEqual(srv.grantManager.listGrants({ activeOnly: true }), []);
+      assert.deepEqual(srv.approvalGate.listCards(), []);
     }
 
+    assert.equal(seenRealCtxIds.size, 11);
     assert.equal(realCalls, 0);
     assert.deepEqual(snapshotSqlTables(srv.db), sqlBefore);
+    const auditPath = 'workspace/logs/audit.jsonl';
+    assert.deepEqual(listDirFilesRecursive(root).filter(f => f !== auditPath), filesBefore.filter(f => f !== auditPath));
+    const audit = fs.readFileSync(path.join(root, auditPath), 'utf8');
+    assert.doesNotMatch(audit, /cycle-|\[Demo 离线演示\]/, 'Host audit must never contain Demo chat content');
+    assert.match(audit, /onboarding_demo_exited/);
+
+    const staleDemoPost = await httpJson(`${info.url}/api/post`, {
+      method: 'POST',
+      headers: { 'X-Warroom-Context': lastExitedDemoCtxId },
+      body: { sender: 'boss', topic: 'general', chatMode: 'mention', content: '@steady_real stale demo ctx' },
+    });
+    assert.equal(staleDemoPost.statusCode, 409);
+    assert.equal(staleDemoPost.json.errorCode, 'CONTEXT_CHANGED');
 
     const finalReal = await httpJson(`${info.url}/api/post`, {
       method: 'POST',
