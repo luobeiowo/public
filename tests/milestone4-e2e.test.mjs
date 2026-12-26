@@ -1,9 +1,9 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createAdapterRegistry } from '../server/adapters/adapter-registry.mjs';
@@ -132,7 +132,7 @@ test('Acceptance Case 10: DeepSeek, OpenAI-Compat, GenericCLI, and AdapterRegist
   assert.equal(oaiRes.ok, true);
   assert.equal(oaiRes.parsed.decision, 'PASS');
 
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-reg-'));
+  const tmpDir = createFixtureDir('warroom-reg-');
   try {
     const cliPlugin = createGenericCliPlugin({
       agentId: 'custom-cli',
@@ -150,12 +150,12 @@ test('Acceptance Case 10: DeepSeek, OpenAI-Compat, GenericCLI, and AdapterRegist
     assert.equal(health['ollama-local'].ok, true);
     assert.equal(health['custom-cli'].ok, true);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    removeFixtureDir(tmpDir);
   }
 });
 
 test('Full E2E via web-bridge.mjs: autonomous relay, SSE/meta preservation, auth separation, grant/approval/revoke, blackboard & /stop', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m4-e2e-'));
+  const root = createFixtureDir('warroom-m4-e2e-');
   const observedPrompts = { dafeiyu: [] };
 
   const codex = createCodexAdapter({
@@ -328,12 +328,12 @@ test('Full E2E via web-bridge.mjs: autonomous relay, SSE/meta preservation, auth
     await mcpClient.close();
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
 test('Watcher handoffSession uses latest sessionToken after 401 re-handshake and preserves L0 task for submitter', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m4d-handoff-'));
+  const root = createFixtureDir('warroom-m4d-handoff-');
   const runtimeDir = path.join(root, 'runtime');
   const srv = createWarroomServer({
     port: 0,
@@ -418,12 +418,12 @@ test('Watcher handoffSession uses latest sessionToken after 401 re-handshake and
     assert.ok(stateRes.data.messages.some((m) => m.sender === 'hakimi' && m.content.includes('本喵一直都在呢')));
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
 test('Task board integration: /api/task/create includes description, syncs chatHistory, auto-dispatches, and injects activeTasks to Push & Pull adapters', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m4e-tasks-'));
+  const root = createFixtureDir('warroom-m4e-tasks-');
   const observedPrompts = { codex: [], dafeiyu: [] };
 
   const codex = createCodexAdapter({
@@ -554,12 +554,12 @@ test('Task board integration: /api/task/create includes description, syncs chatH
     await mcpClient.close();
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
 test('UI Grant Center & L2 Pull Handoff: /api/grant issues L2 with autoWake, watcher handoff preserves L2 grant + allowed_paths, and L0-locked codex rejects L2 cleanly', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m4f-grant-'));
+  const root = createFixtureDir('warroom-m4f-grant-');
   fs.mkdirSync(path.join(root, 'web'), { recursive: true });
   const codex = createCodexAdapter({
     sandboxDir: path.join(root, 'sandbox'),
@@ -653,12 +653,12 @@ test('UI Grant Center & L2 Pull Handoff: /api/grant issues L2 with autoWake, wat
     assert.equal(grantRes.data.grant.level, 'L2');
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
 test('Proactive adapter post: /api/adapter/post publishes completion report, preserves L2 grant across handoff, wakes mentioned peer once without self-loop, and blocks /grant injection', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m4g-post-'));
+  const root = createFixtureDir('warroom-m4g-post-');
   fs.mkdirSync(path.join(root, 'web'), { recursive: true });
   let dafeiyuCalls = 0;
 
@@ -757,12 +757,12 @@ test('Proactive adapter post: /api/adapter/post publishes completion report, pre
     assert.equal(srv.grantManager.getAgentEffectiveLevel('hakimi'), 'L2');
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
 test('Circuit breaker isolation & transparency: per-turn taskId prevents permanent room lockout, /stop surfaces clear notice, and /api/circuit-breaker/reset restores replies', async () => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m4h-breaker-'));
+  const root = createFixtureDir('warroom-m4h-breaker-');
   let replySeq = 0;
 
   const dafeiyu = createDeepSeekAdapter({
@@ -866,6 +866,6 @@ test('Circuit breaker isolation & transparency: per-turn taskId prevents permane
     assert.equal(replySeq, 4);
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });

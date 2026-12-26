@@ -1,13 +1,13 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import { createWarroomServer } from '../server/web-bridge.mjs';
 
 function makeTempRoot(prefix) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  const root = createFixtureDir(prefix);
   const memoryDir = path.join(root, 'memory');
   const outputDir = path.join(root, 'output');
   const runtimeDir = path.join(root, 'runtime');
@@ -161,7 +161,7 @@ test('Phase 5: custom agentProfiles & roomProfiles persist across server restart
     assert.match(String(imgRes.headers['cache-control']), /immutable/);
   } finally {
     await srv2.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -219,7 +219,7 @@ test('Phase 5: avatar upload magic-byte guard, traversal protection, and avatarU
     assert.equal(xssSettings.data?.roomProfiles?.general?.avatarUrl, '');
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -288,6 +288,6 @@ test('Phase 5: custom agent avatarUrl persists and clears cleanly via /api/agent
     assert.equal(row2?.avatar_url, null);
   } finally {
     await srv.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });

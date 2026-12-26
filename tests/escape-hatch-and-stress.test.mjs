@@ -1,8 +1,8 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { createFailoverAdapter } from '../server/adapters/failover-adapter.mjs';
 import { createAuditLogger } from '../server/core/audit-log.mjs';
@@ -18,7 +18,7 @@ import { handleToolCall } from '../server/tools.mjs';
 import { createWarroomServer } from '../server/web-bridge.mjs';
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return createFixtureDir(prefix);
 }
 
 function httpJson(urlStr, { method = 'GET', headers = {}, body = null } = {}) {
@@ -187,7 +187,7 @@ test('FailoverAdapter auto-fails over on disconnect/timeout/429, honors cooldown
     const auditText = fs.readFileSync(auditPath, 'utf8');
     assert.match(auditText, /failover_routed/);
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -302,7 +302,7 @@ test('EscapeHatchService persists, hot-reloads, blocks secrets, and /api/escape-
       await srv.close();
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -370,7 +370,7 @@ test('Stress: concurrent blackboard, chat-history, and isolated private-memory w
       assert.ok(mem.memory.notes.every((n) => n.text.startsWith(`${ag}-secret-`)));
     }
   } finally {
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -470,7 +470,7 @@ test('Stress: concurrent grants, expiry/revocation races, and L3 redline path bl
   } finally {
     gm.dispose();
     gate.dispose();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });
 
@@ -525,6 +525,6 @@ test('Stress: SQLite WAL handles 60 concurrent message posts + 20 concurrent tas
     assert.equal(Number(claimedCount), 20);
   } finally {
     db.close();
-    fs.rmSync(root, { recursive: true, force: true });
+    removeFixtureDir(root);
   }
 });

@@ -1,8 +1,8 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -17,7 +17,7 @@ const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 
 function makeTempDir(prefix) {
-  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  return createFixtureDir(prefix);
 }
 
 function httpReq(urlStr, { method = 'GET', headers = {}, body = null } = {}) {
@@ -89,8 +89,8 @@ test('SQLite data-dir lock prevents concurrent writers on same dir and allows di
   // Re-acquiring after release must succeed
   const lockA2 = acquireDataDirLock({ dataDir: dirA, mode: 'web', port: 18960, bootId: 'boot_a2' });
   lockA2.release();
-  fs.rmSync(dirA, { recursive: true, force: true });
-  fs.rmSync(dirB, { recursive: true, force: true });
+  removeFixtureDir(dirA);
+  removeFixtureDir(dirB);
 });
 
 test('desktop mode enforces instance_token, single-use ticket, Origin/Host checks, and dynamic port discovery', async () => {
@@ -214,7 +214,7 @@ test('desktop mode enforces instance_token, single-use ticket, Origin/Host check
 
   // runtime.json must be cleaned up on graceful close
   assert.equal(fs.existsSync(path.join(dataDir, 'runtime.json')), false);
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  removeFixtureDir(dataDir);
 });
 
 test('desktop child process emits ready JSON, exits 75 on /api/restart, and exits 0 on stdin EOF', async () => {
@@ -288,7 +288,7 @@ test('desktop child process emits ready JSON, exits 75 on /api/restart, and exit
     if (child2.exitCode === null) child2.kill();
   }
 
-  fs.rmSync(dataDir, { recursive: true, force: true });
+  removeFixtureDir(dataDir);
 });
 
 test('MCP bridge client discovers dynamic port from runtime.json and re-handshakes across port changes', async () => {
@@ -320,6 +320,6 @@ test('MCP bridge client discovers dynamic port from runtime.json and re-handshak
   } finally {
     await srv1.close().catch(() => {});
     if (srv2) await srv2.close().catch(() => {});
-    fs.rmSync(dataDir, { recursive: true, force: true });
+    removeFixtureDir(dataDir);
   }
 });

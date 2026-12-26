@@ -1,9 +1,8 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import fs from 'node:fs';
 import http from 'node:http';
-import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createAntigravityAdapter, createAdapterControlServer } from '../server/adapters/antigravity-adapter.mjs';
@@ -69,7 +68,7 @@ function rawHttpRequest(port, { method = 'GET', pathName = '/api/adapter/status'
 }
 
 function createFixture(codexReplies = [], opts = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'warroom-m3-'));
+  const root = createFixtureDir('warroom-m3-');
   const audit = createAuditLogger({ filePath: path.join(root, 'audit.jsonl') });
   const sm = createTaskStateMachine();
   const cb = createCircuitBreaker({ maxCrossReviewRounds: 2 });
@@ -134,7 +133,7 @@ function createFixture(codexReplies = [], opts = {}) {
     cleanup: async () => {
       await ctrlServer.close();
       gm.dispose();
-      fs.rmSync(root, { recursive: true, force: true });
+      removeFixtureDir(root);
     },
   };
 }

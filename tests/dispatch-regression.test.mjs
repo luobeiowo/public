@@ -1,7 +1,6 @@
+import { createFixtureDir, removeFixtureDir } from './temp-fixture.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createWarroomServer } from '../server/web-bridge.mjs';
@@ -17,13 +16,13 @@ function stub(agentId, invoke) {
 }
 const speak = (publicMessage, intent = 'proposal') => ({ ok: true, parsed: { ok: true, decision: 'SPEAK', publicMessage, intent } });
 async function room(t, adapters = [], limits = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-'));
+  const root = createFixtureDir('dispatch-');
   const srv = createWarroomServer({
     host: '127.0.0.1', port: 0, adapters, workspaceRoot: root, dbPath: path.join(root, 'test.db'),
     outputDir: path.join(root, 'output'), remoteAuthPath: path.join(root, 'remote-auth.json'),
     circuitBreaker: createCircuitBreaker(limits),
   });
-  t.after(async () => { await srv.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await srv.close(); removeFixtureDir(root); });
   const { url } = await srv.start();
   const api = async (route, body, headers = {}) => {
     const res = await fetch(url + '/api/' + route, body ? {
