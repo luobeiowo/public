@@ -1,6 +1,6 @@
 {
   "name": "human-ai-studio",
-  "version": "0.1.9-rc.1",
+  "version": "0.1.9-rc.2",
   "private": false,
   "description": "Local-first multi-agent collaboration warroom with L0-L3 dynamic security sandbox and failover escape-hatch",
   "type": "module",
